@@ -42,13 +42,13 @@
 
 | | |
 |---|---|
-| ⚡ **Zero-effort capture** | Three-stage pipeline — instant on-device templates → Gemini extraction → **Smart Inbox** for anything offline or rate-limited. |
-| 🧠 **Finora AI** | Conversational copilot with persistent history. *"Breakfast RM 12, Grab 18 via TNG"* becomes two correctly categorised entries. |
-| 🧾 **Receipt OCR** | Snap or share a receipt: merchant, itemised lines, SST / service tax and rounding are extracted for you. |
-| 🌏 **Multi-currency** | SGD, USD, CNY, THB, EUR, GBP, JPY, AUD, IDR — original amount kept, MYR converted automatically. |
-| 💼 **Reimbursable claims** | Mark expenses *Pending Claim* / *Settled* and track what you're owed at a glance. |
-| 📈 **Real net worth** | Total Balance carries every account forward; monthly income, expense, net and MoM trend sit right beneath. |
-| 🔐 **Private by design** | Encrypted backups, biometric lock, OTP / TAC filtering, and a whitelist of monitored apps. |
+| **Zero-effort capture** | Three-stage pipeline — instant on-device templates → Gemini extraction → **Smart Inbox** for anything offline or rate-limited. |
+| **Finora AI** | Conversational copilot with persistent history. *"Breakfast RM 12, Grab 18 via TNG"* becomes two correctly categorised entries. |
+| **Receipt OCR** | Snap or share a receipt: merchant, itemised lines, SST / service tax and rounding are extracted for you. |
+| **Multi-currency** | SGD, USD, CNY, THB, EUR, GBP, JPY, AUD, IDR — original amount kept, MYR converted automatically. |
+| **Reimbursable claims** | Mark expenses *Pending Claim* / *Settled* and track what you're owed at a glance. |
+| **Real net worth** | Total Balance carries every account forward; monthly income, expense, net and MoM trend sit right beneath. |
+| **Private by design** | Encrypted backups, biometric lock, OTP / TAC filtering, and a whitelist of monitored apps. |
 
 ## How it works
 
@@ -171,13 +171,13 @@ Full notes in [CHANGELOG_v7.0.md](./CHANGELOG_v7.0.md) or [GitHub Releases](http
 
 | | |
 |---|---|
-| ⚡ **无感记账** | 三层管道：本地模板（`REGEX`）→ Gemini 识别（`AI`）→ 离线/超额时进入 **Smart Inbox** 待确认队列。 |
-| 🧠 **Finora AI 助手** | 多轮对话、记录持久化。一句 *「早饭 RM 12，Grab 18 via TNG」* 自动拆成两笔并归类。 |
-| 🧾 **收据 OCR** | 拍照或分享截图，自动提取商户、商品明细、税费与凑整。 |
-| 🌏 **多币种** | 支持 SGD、USD、CNY、THB 等，保留原币种金额并自动折算 MYR（24 小时汇率缓存 + 离线兜底）。 |
-| 💼 **报销追踪** | 一键标记 *待报销 / 已结算*，应收款一目了然。 |
-| 📈 **累计总资产** | 总资产跨月累计所有账户余额；当月收入、支出、净额与月环比紧随其下。 |
-| 🔐 **隐私优先** | 加密备份、生物识别锁、验证码/营销通知本地拦截、监听 App 白名单。 |
+| **无感记账** | 三层管道：本地模板（`REGEX`）→ Gemini 识别（`AI`）→ 离线/超额时进入 **Smart Inbox** 待确认队列。 |
+| **Finora AI 助手** | 多轮对话、记录持久化。一句 *「早饭 RM 12，Grab 18 via TNG」* 自动拆成两笔并归类。 |
+| **收据 OCR** | 拍照或分享截图，自动提取商户、商品明细、税费与凑整。 |
+| **多币种** | 支持 SGD、USD、CNY、THB 等，保留原币种金额并自动折算 MYR（24 小时汇率缓存 + 离线兜底）。 |
+| **报销追踪** | 一键标记 *待报销 / 已结算*，应收款一目了然。 |
+| **累计总资产** | 总资产跨月累计所有账户余额；当月收入、支出、净额与月环比紧随其下。 |
+| **隐私优先** | 加密备份、生物识别锁、验证码/营销通知本地拦截、监听 App 白名单。 |
 
 ## 功能详情
 
