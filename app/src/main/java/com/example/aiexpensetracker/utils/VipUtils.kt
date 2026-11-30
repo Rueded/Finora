@@ -60,6 +60,32 @@ object VipUtils {
             .getLong(KEY_EXPIRY_TIME, 0L)
     }
 
+    /** Grants permanent VIP. Only call this after a server-verified redeem / payment. */
+    fun grantLifetime(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_IS_LIFETIME, true).apply()
+    }
+
+    /** Extends VIP by [days] on top of any remaining time. Returns the new expiry timestamp. */
+    fun extendDays(context: Context, days: Long): Long {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val current = prefs.getLong(KEY_EXPIRY_TIME, 0L)
+        val newExpiry = (if (current > now) current else now) + days * 24L * 60 * 60 * 1000L
+        prefs.edit().putLong(KEY_EXPIRY_TIME, newExpiry).apply()
+        return newExpiry
+    }
+
+    /** Removes all local VIP state (debug tooling only). */
+    fun clearAll(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().remove(KEY_OLD_VIP).remove(KEY_IS_LIFETIME).remove(KEY_EXPIRY_TIME).apply()
+    }
+
+    /** True only for debuggable (developer) builds. */
+    fun isDebugBuild(context: Context): Boolean =
+        (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
     /**
      * 判断是否为永久会员
      */

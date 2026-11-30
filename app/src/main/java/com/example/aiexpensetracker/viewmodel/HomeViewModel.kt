@@ -682,7 +682,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
                         if (plainJson.isNotEmpty() && plainJson.trim().startsWith("{")) {
                             // E. 恢复数据库
-                            restoreFromJsonString(plainJson, context)
+                            restoreFromJsonString(plainJson, context, restoreVip = true) // Drive appDataFolder (own account)
 
                             withContext(Dispatchers.Main) {
                                 refreshBudgets()
@@ -821,7 +821,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     // 🟢 核心逻辑 2：解析 JSON 字符串 -> 写入数据库
     // 🟢 智能恢复：防止重复数据 (Smart Merge)
-    private suspend fun restoreFromJsonString(jsonString: String, context: Context) {
+    /**
+     * [restoreVip] is false for user-supplied backup *files*: those are encrypted with a key that lives in the
+     * APK (and legacy plaintext is accepted), so anyone could hand-craft one containing `is_lifetime_vip=true`.
+     * VIP is therefore only restored from the Drive appDataFolder copy; files never grant entitlements.
+     */
+    private suspend fun restoreFromJsonString(jsonString: String, context: Context, restoreVip: Boolean = false) {
         val root = JSONObject(jsonString)
 
         // 1. 恢复偏好设置、VIP 身份及 AI 配置
@@ -829,11 +834,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             val prefObj = root.getJSONObject("preferences")
             val editor = context.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE).edit()
 
-            // 🔴 恢复 VIP 权限
-            if (prefObj.has("is_lifetime_vip")) {
+            // 🔴 恢复 VIP 权限（仅限 Drive 私有空间备份；本地文件备份可被伪造，不授予 VIP）
+            if (restoreVip && prefObj.has("is_lifetime_vip")) {
                 editor.putBoolean("is_lifetime_vip", prefObj.getBoolean("is_lifetime_vip"))
             }
-            if (prefObj.has("vip_expiry_time")) {
+            if (restoreVip && prefObj.has("vip_expiry_time")) {
                 editor.putLong("vip_expiry_time", prefObj.getLong("vip_expiry_time"))
             }
 
@@ -2188,7 +2193,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
                 // 4. 执行恢复
                 if (finalJson.isNotEmpty() && finalJson.trim().startsWith("{")) {
-                    restoreFromJsonString(finalJson, context) // 这一步里包含了去重逻辑
+                    restoreFromJsonString(finalJson, context, restoreVip = false) // 这一步里包含了去重逻辑
 
                     withContext(Dispatchers.Main) {
                         refreshBudgets()

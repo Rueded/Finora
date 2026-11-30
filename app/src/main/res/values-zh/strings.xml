@@ -286,6 +286,8 @@
     <string name="toast_payment_success">支付成功，VIP 会员已激活</string>
     <string name="toast_lifetime_activated">永久 VIP 会员已激活</string>
     <string name="code_used">该兑换码已使用！</string>
+    <string name="redeem_activated_days">已激活 %1$d 天 VIP！</string>
+    <string name="redeem_unavailable">无法连接兑换服务，请检查网络后重试。</string>
     <string name="premium_redeem_title">兑换码激活</string>
     <string name="premium_redeem_hint">请输入您的兑换码</string>
     <string name="premium_redeem_confirm">兑换</string>

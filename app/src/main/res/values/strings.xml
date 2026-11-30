@@ -286,6 +286,8 @@
     <string name="toast_payment_success">Payment Success! 🎉</string>
     <string name="toast_lifetime_activated">Lifetime VIP Activated! 🎉</string>
     <string name="code_used">Code already used!</string>
+    <string name="redeem_activated_days">%1$d days of VIP activated! 🎉</string>
+    <string name="redeem_unavailable">Couldn't reach the redeem service. Check your connection and try again.</string>
     <string name="premium_redeem_title">Redeem Code</string>
     <string name="premium_redeem_hint">Enter your code</string>
     <string name="premium_redeem_confirm">Redeem</string>

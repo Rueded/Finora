@@ -110,6 +110,7 @@ import com.example.aiexpensetracker.ui.components.formatCurrency
 import com.example.aiexpensetracker.ui.screens.add.AddExpenseSheet
 import com.example.aiexpensetracker.ui.theme.FinoraNumericStyles
 import com.example.aiexpensetracker.ui.theme.LocalFinoraColors
+import com.example.aiexpensetracker.utils.RedeemManager
 import com.example.aiexpensetracker.utils.VipUtils
 import com.example.aiexpensetracker.viewmodel.HomeViewModel
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -800,7 +801,7 @@ fun AboutScreen(
     if (showDevBackdoor) {
         AlertDialog(
             onDismissRequest = { showDevBackdoor = false; redeemCode = "" },
-            title = { Text("Developer Backdoor") },
+            title = { Text("Developer Tools") },
             text = {
                 OutlinedTextField(
                     value = redeemCode,
@@ -813,14 +814,15 @@ fun AboutScreen(
                 Button(onClick = {
                     val code = redeemCode.trim().uppercase()
                     when (code) {
-                        "白开水06260715" -> {
-                            prefs.edit().putBoolean("is_lifetime_vip", true).apply()
-                            Toast.makeText(context, "Lifetime VIP Activated", Toast.LENGTH_LONG).show()
-                        }
-                        "0000" -> {
-                            prefs.edit().remove("is_vip").remove("is_lifetime_vip").remove("vip_expiry_time").apply()
-                            Toast.makeText(context, "VIP Deactivated! Back to normal.", Toast.LENGTH_SHORT).show()
-                        }
+                        // VIP tooling exists only in debuggable builds — no secret code ships in release APKs.
+                        "VIP_ON" -> if (VipUtils.isDebugBuild(context)) {
+                            VipUtils.grantLifetime(context)
+                            Toast.makeText(context, "[debug] Lifetime VIP ON", Toast.LENGTH_SHORT).show()
+                        } else Toast.makeText(context, "Invalid Code", Toast.LENGTH_SHORT).show()
+                        "VIP_OFF" -> if (VipUtils.isDebugBuild(context)) {
+                            VipUtils.clearAll(context)
+                            Toast.makeText(context, "[debug] VIP cleared", Toast.LENGTH_SHORT).show()
+                        } else Toast.makeText(context, "Invalid Code", Toast.LENGTH_SHORT).show()
                         "RECEIVER_ON" -> {
                             val activity = context as? Activity
                             if (activity == null) {
@@ -941,6 +943,7 @@ fun PremiumScreen(viewModel: HomeViewModel, onBack: () -> Unit) {
     var selectedPlan by remember { mutableIntStateOf(1) }
     var showRedeemDialog by remember { mutableStateOf(false) }
     var redeemCode by remember { mutableStateOf("") }
+    var redeemBusy by remember { mutableStateOf(false) }
 
     var showPaymentSheet by remember { mutableStateOf(false) }
     var senderName by remember { mutableStateOf("") }
@@ -1241,30 +1244,28 @@ fun PremiumScreen(viewModel: HomeViewModel, onBack: () -> Unit) {
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    val code = redeemCode.trim().uppercase()
-                    val usedCodes = prefs.getStringSet("used_redeem_codes", mutableSetOf()) ?: mutableSetOf()
-                    if (usedCodes.contains(code)) {
-                        Toast.makeText(context, context.getString(R.string.code_used), Toast.LENGTH_SHORT).show()
-                    } else if (code == "白开水06260715") {
-                        prefs.edit().putBoolean("is_lifetime_vip", true).apply()
-                        isLifetimeVip = true
-                        Toast.makeText(context, context.getString(R.string.toast_lifetime_activated), Toast.LENGTH_LONG).show()
-                        showRedeemDialog = false
-                    } else if (code == "FREE30DAYS" || code == "EARLYBIRD30") {
-                        val currentExpiry = prefs.getLong("vip_expiry_time", 0L)
-                        val now = System.currentTimeMillis()
-                        val baseTime = if (currentExpiry > now) currentExpiry else now
-                        val newExpiry = baseTime + 30L * 24 * 60 * 60 * 1000L
-                        prefs.edit()
-                            .putLong("vip_expiry_time", newExpiry)
-                            .putStringSet("used_redeem_codes", usedCodes.toMutableSet().apply { add(code) })
-                            .apply()
-                        vipExpiryTime = newExpiry
-                        Toast.makeText(context, "30 Days VIP Activated!", Toast.LENGTH_LONG).show()
-                        showRedeemDialog = false
-                    } else {
-                        Toast.makeText(context, context.getString(R.string.toast_invalid_code), Toast.LENGTH_SHORT).show()
+                Button(enabled = !redeemBusy, onClick = {
+                    redeemBusy = true
+                    RedeemManager.redeem(context, redeemCode) { result ->
+                        redeemBusy = false
+                        when (result) {
+                            is RedeemManager.Result.Lifetime -> {
+                                isLifetimeVip = true
+                                Toast.makeText(context, context.getString(R.string.toast_lifetime_activated), Toast.LENGTH_LONG).show()
+                                showRedeemDialog = false; redeemCode = ""
+                            }
+                            is RedeemManager.Result.Days -> {
+                                vipExpiryTime = VipUtils.getVipExpiryTime(context)
+                                Toast.makeText(context, context.getString(R.string.redeem_activated_days, result.days), Toast.LENGTH_LONG).show()
+                                showRedeemDialog = false; redeemCode = ""
+                            }
+                            RedeemManager.Result.AlreadyUsed ->
+                                Toast.makeText(context, context.getString(R.string.code_used), Toast.LENGTH_SHORT).show()
+                            RedeemManager.Result.Invalid ->
+                                Toast.makeText(context, context.getString(R.string.toast_invalid_code), Toast.LENGTH_SHORT).show()
+                            RedeemManager.Result.Unavailable ->
+                                Toast.makeText(context, context.getString(R.string.redeem_unavailable), Toast.LENGTH_LONG).show()
+                        }
                     }
                 }) { Text(stringResource(R.string.premium_redeem_confirm)) }
             },

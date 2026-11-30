@@ -17,6 +17,17 @@
       }
     },
 
+    "redeem_codes": {
+      "$codeHash": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.uid === 'PASTE_YOUR_ADMIN_UID_HERE'",
+
+        "claimedBy": {
+          ".write": "auth != null && data.parent().exists() && !data.exists() && newData.val() === auth.uid"
+        }
+      }
+    },
+
     "app_updates": {
       ".read": true,
       ".write": false

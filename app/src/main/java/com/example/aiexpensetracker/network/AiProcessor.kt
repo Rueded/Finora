@@ -565,7 +565,7 @@ OUTPUT FORMAT (CRITICAL):
         3. "DELETE_LAST": User asks to undo/delete the transaction just mentioned or recorded (e.g., "Delete that", "Undo the last one").
            - Confirm politely in `message`.
         4. "QUERY": User asks about specific past transactions, merchant totals, or date-range spending that requires querying the full database (not already answered in Live Financial Snapshot).
-           - Populate `query_data` with `search_keywords` (include English canonical category names like "Food", "Transport", "Shopping", "Entertainment", "Home", "Medical", "Salary", "Bonus", "Allowance", "Investment", "Other" + user terms + bilingual synonyms), `start_date` ("YYYY-MM-DD", default "1970-01-01"), `end_date` ("YYYY-MM-DD", default "2099-12-31"), `needs_details` (true when asking for specific items/records or recent list).
+           - Populate `query_data` with `categories` (ONLY when the user asks about a whole category: use English canonical names "Food", "Transport", "Shopping", "Entertainment", "Home", "Medical", "Salary", "Bonus", "Allowance", "Investment", "Other"), `search_keywords` (ONLY specific merchant / item words the user actually said, e.g. "oriental kopi", "grab"; NEVER put category names or loose synonyms here), `start_date` ("YYYY-MM-DD", default "1970-01-01"), `end_date` ("YYYY-MM-DD", default "2099-12-31"), `needs_details` (true when asking for specific items/records or recent list).
            - Leave `message` empty for QUERY (step 2 will answer with exact DB figures).
         5. "CHAT": General financial questions, budgeting advice, questions already answerable from Live Financial Snapshot (e.g., "How much budget do I have left?", "Can I afford RM200 dinner?"), or casual conversation with full context awareness.
            - Give a smart, direct, helpful answer in `message`.
@@ -590,7 +590,8 @@ OUTPUT FORMAT (CRITICAL):
             }
           ],
           "query_data": {
-            "search_keywords": ["oriental kopi", "Food"],
+            "categories": ["Food"],
+            "search_keywords": ["oriental kopi"],
             "start_date": "1970-01-01",
             "end_date": "2099-12-31",
             "needs_details": false
@@ -642,7 +643,15 @@ OUTPUT FORMAT (CRITICAL):
                             keywordsList.add(keywordsArray.getString(i))
                         }
                     }
+                    val categoriesArray = queryObj.optJSONArray("categories")
+                    val categoriesList = mutableListOf<String>()
+                    if (categoriesArray != null) {
+                        for (i in 0 until categoriesArray.length()) {
+                            categoriesList.add(categoriesArray.getString(i))
+                        }
+                    }
                     queryData = QueryData(
+                        categories = categoriesList,
                         searchKeywords = keywordsList,
                         startDate = queryObj.optString("start_date", "1970-01-01"),
                         endDate = queryObj.optString("end_date", "2099-12-31"),
@@ -738,6 +747,7 @@ data class ChatIntentResult(
 
 data class QueryData(
     val searchKeywords: List<String>,
+    val categories: List<String> = emptyList(),
     val startDate: String,
     val endDate: String,
     val needsDetails: Boolean // 🟢 新增：AI 用来控制是否需要甩出小卡片

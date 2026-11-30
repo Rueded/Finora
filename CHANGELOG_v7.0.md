@@ -1,3 +1,12 @@
+# Finora v7.0.2 — Chat Query & Redeem Security
+
+- **Finora AI queries**: category and keyword are now separate filters. "What did I spend on food?" returns only the Food category (previously Transport items leaked in because the raw chat message was searched and the model mixed category names with loose synonyms). Calibration entries are never returned.
+- **Redeem codes are server-verified**: removed every hard-coded code (`白开水06260715`, `FREE30DAYS`, `EARLYBIRD30`) from the APK. Codes are hashed (SHA-256) and looked up in Firebase `redeem_codes/<hash>`; the plan lives on the server, each code can be claimed once, and clients cannot list codes. Generate codes with `tools/redeem-code-generator.html`; setup steps are in `firebase/部署说明.md`.
+- **Developer tools**: VIP activation/reset in the hidden About dialog now exists only in debuggable builds (`VIP_ON` / `VIP_OFF`).
+- **Backups**: user-supplied backup *files* no longer restore VIP state (they could be hand-crafted); VIP is restored only from the private Drive copy.
+
+---
+
 # Finora v7.0.1 — Demo & Calibration Fixes
 
 - **Demo Mode is now a true sandbox**: accounts, subscriptions, pending notifications, AI chat history and AI reports are held in memory. Calibrating, dismissing, adding or deleting inside Demo Mode no longer reads or writes the real database (previously calibration silently did nothing in Demo Mode, and could alter a real account that shared a name such as `Cash`).

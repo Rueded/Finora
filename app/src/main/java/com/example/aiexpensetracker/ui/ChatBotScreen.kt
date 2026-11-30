@@ -77,6 +77,24 @@ data class UiChatMessage(
     val attachedExpenses: List<ExpenseEntity> = emptyList()
 )
 
+private val CATEGORY_ALIASES: Map<String, String> = mapOf(
+    "food" to "Food", "meal" to "Food", "meals" to "Food", "dining" to "Food", "饮食" to "Food", "餐饮" to "Food",
+    "transport" to "Transport", "transportation" to "Transport", "commute" to "Transport", "交通" to "Transport",
+    "shopping" to "Shopping", "购物" to "Shopping",
+    "entertainment" to "Entertainment", "娱乐" to "Entertainment",
+    "home" to "Home", "居家" to "Home",
+    "medical" to "Medical", "health" to "Medical", "医疗" to "Medical",
+    "other" to "Other", "其他" to "Other",
+    "salary" to "Salary", "薪水" to "Salary",
+    "bonus" to "Bonus", "奖金" to "Bonus",
+    "allowance" to "Allowance", "津贴" to "Allowance",
+    "investment" to "Investment", "投资" to "Investment",
+    "red packet" to "Red Packet", "红包" to "Red Packet"
+)
+
+private fun canonicalCategoryOrNull(raw: String): String? = CATEGORY_ALIASES[raw.trim().lowercase()]
+private fun canonicalCategory(raw: String): String = canonicalCategoryOrNull(raw) ?: raw
+
 @Composable
 fun ChatBotScreen(
     expensesFlow: Flow<List<ExpenseEntity>>,
@@ -295,16 +313,22 @@ fun ChatBotScreen(
                             } else System.currentTimeMillis()
                         } catch (_: Exception) { System.currentTimeMillis() }
 
-                        val timeFiltered = (expensesFlow.firstOrNull() ?: emptyList()).filter { it.timestamp in startTime..endTime }
-                        val finalResults = if (keywords.isEmpty()) timeFiltered else {
-                            timeFiltered.filter { exp ->
-                                keywords.any { kw ->
+                        // Calibration entries are bookkeeping, not spending: never surface them in answers.
+                        val timeFiltered = (expensesFlow.firstOrNull() ?: emptyList())
+                            .filter { it.timestamp in startTime..endTime && it.type != "ADJUST" }
+
+                        // Category and keyword are separate filters (AND). The model returns `categories` for
+                        // "food"/"交通"-style questions and `search_keywords` only for merchant/item words.
+                        // Legacy safety net: a keyword that is really a category name is treated as one.
+                        val categorySet = (intentResult.queryData?.categories.orEmpty() + keywords.mapNotNull { canonicalCategoryOrNull(it) })
+                            .map { canonicalCategory(it) }.toSet()
+                        val textKeywords = keywords.filter { canonicalCategoryOrNull(it) == null }
+                        val finalResults = timeFiltered.filter { exp ->
+                            (categorySet.isEmpty() || canonicalCategory(exp.category) in categorySet) &&
+                                (textKeywords.isEmpty() || textKeywords.any { kw ->
                                     exp.merchant.contains(kw, ignoreCase = true) ||
-                                        exp.category.contains(kw, ignoreCase = true) ||
-                                        exp.note.contains(kw, ignoreCase = true) ||
-                                        exp.originalText.contains(kw, ignoreCase = true)
-                                }
-                            }
+                                        exp.note.contains(kw, ignoreCase = true)
+                                })
                         }
 
                         val totalExpense = finalResults.filter { it.type == "EXPENSE" }.sumOf { it.amount }
