@@ -73,6 +73,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -111,6 +112,9 @@ import com.example.aiexpensetracker.ui.screens.add.AddExpenseSheet
 import com.example.aiexpensetracker.ui.theme.FinoraNumericStyles
 import com.example.aiexpensetracker.ui.theme.LocalFinoraColors
 import com.example.aiexpensetracker.utils.RedeemManager
+import com.example.aiexpensetracker.utils.VipConfig
+import com.example.aiexpensetracker.utils.VipPlan
+import com.example.aiexpensetracker.utils.VipSync
 import com.example.aiexpensetracker.utils.VipUtils
 import com.example.aiexpensetracker.viewmodel.HomeViewModel
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -940,7 +944,14 @@ fun PremiumScreen(viewModel: HomeViewModel, onBack: () -> Unit) {
     val currentTime = System.currentTimeMillis()
     val isVip = isLifetimeVip || currentTime < vipExpiryTime
 
-    var selectedPlan by remember { mutableIntStateOf(1) }
+    // Plans, prices and the free quota come from Firebase app_config/vip (cached; built-in defaults when offline).
+    var cfg by remember { mutableStateOf(VipConfig.current(context)) }
+    LaunchedEffect(Unit) { VipConfig.refresh(context) { cfg = VipConfig.current(context) } }
+    val plans = cfg.plans
+
+    var selectedPlan by remember { mutableIntStateOf(plans.indexOfFirst { it.bestValue }.coerceAtLeast(0)) }
+    val plan = plans.getOrNull(selectedPlan) ?: plans.first()
+
     var showRedeemDialog by remember { mutableStateOf(false) }
     var redeemCode by remember { mutableStateOf("") }
     var redeemBusy by remember { mutableStateOf(false) }
@@ -948,88 +959,40 @@ fun PremiumScreen(viewModel: HomeViewModel, onBack: () -> Unit) {
     var showPaymentSheet by remember { mutableStateOf(false) }
     var senderName by remember { mutableStateOf("") }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
 
-    val currentSenderName by rememberUpdatedState(senderName)
-    val currentSelectedPlan by rememberUpdatedState(selectedPlan)
+    // Per-purchase order (unique reference + amount); the receiver device matches the payment to it.
+    var order by remember { mutableStateOf<VipSync.Order?>(null) }
+    var orderLoading by remember { mutableStateOf(false) }
+    var orderError by remember { mutableStateOf(false) }
+    var baselineLifetime by remember { mutableStateOf(false) }
+    var baselineExpiry by remember { mutableStateOf(0L) }
 
-    DisposableEffect(showPaymentSheet) {
-        if (showPaymentSheet) {
-            val database = FirebaseDatabase.getInstance(
-                "https://ai-expense-tracker-0-default-rtdb.asia-southeast1.firebasedatabase.app/"
-            )
-            val historyRef = database.getReference("global_payments/history")
+    var accountUid by remember { mutableStateOf(VipSync.currentUid()) }
+    var googleEmail by remember { mutableStateOf(VipSync.linkedEmail()) }
 
-            val listener = object : ChildEventListener {
-                override fun onChildAdded(snapshot: DataSnapshot, previousChildName: String?) {
-                    val receiptKey = snapshot.key ?: return
-                    val text = snapshot.child("text").getValue(String::class.java) ?: return
-                    val timestamp = snapshot.child("timestamp").getValue(Long::class.java) ?: return
-                    val now = System.currentTimeMillis()
-
-                    if (now - timestamp > 10 * 60 * 1000L) return
-                    if (currentSenderName.isBlank()) return
-
-                    val cleanInput = currentSenderName.trim().uppercase().replace("\\s+".toRegex(), "")
-                    val targetPrice = when (currentSelectedPlan) { 0 -> "9.90"; 1 -> "89.90"; else -> "199.00" }
-                    if (!text.contains(cleanInput) || !text.contains(targetPrice)) return
-
-                    val claimRef = historyRef.child(receiptKey).child("claimed")
-                    claimRef.runTransaction(object : Transaction.Handler {
-                        override fun doTransaction(currentData: MutableData): Transaction.Result {
-                            if (currentData.getValue(Boolean::class.java) == true) return Transaction.abort()
-                            currentData.value = true
-                            return Transaction.success(currentData)
-                        }
-
-                        override fun onComplete(error: DatabaseError?, committed: Boolean, currentData: DataSnapshot?) {
-                            if (!committed || error != null) {
-                                Log.w("PremiumScreen", "Receipt already claimed by another user.")
-                                return
-                            }
-                            val editor = prefs.edit()
-                            val base = if (vipExpiryTime > now) vipExpiryTime else now
-                            when (currentSelectedPlan) {
-                                0 -> {
-                                    vipExpiryTime = base + 30L * 24 * 60 * 60 * 1000L
-                                    editor.putLong("vip_expiry_time", vipExpiryTime)
-                                }
-                                1 -> {
-                                    vipExpiryTime = base + 365L * 24 * 60 * 60 * 1000L
-                                    editor.putLong("vip_expiry_time", vipExpiryTime)
-                                }
-                                2 -> {
-                                    isLifetimeVip = true
-                                    editor.putBoolean("is_lifetime_vip", true)
-                                }
-                            }
-                            editor.apply()
-                            Handler(Looper.getMainLooper()).post {
-                                showPaymentSheet = false
-                                Toast.makeText(context, context.getString(R.string.toast_payment_success), Toast.LENGTH_LONG).show()
-                            }
-                        }
-                    })
-                }
-                override fun onChildChanged(snapshot: DataSnapshot, previousChildName: String?) {}
-                override fun onChildRemoved(snapshot: DataSnapshot) {}
-                override fun onChildMoved(snapshot: DataSnapshot, previousChildName: String?) {}
-                override fun onCancelled(error: DatabaseError) {
-                    Log.e("PremiumScreen", "Firebase listener cancelled: ${error.message}")
-                }
+    // Live entitlement listener: a verified payment / redeem shows up here within seconds.
+    DisposableEffect(accountUid) {
+        val uid = accountUid
+        val stop = if (uid != null) VipSync.listen(context, uid) {
+            isLifetimeVip = VipUtils.isLifetimeVip(context)
+            vipExpiryTime = VipUtils.getVipExpiryTime(context)
+            val upgraded = (isLifetimeVip && !baselineLifetime) || vipExpiryTime > baselineExpiry
+            if (order != null && showPaymentSheet && upgraded) {
+                showPaymentSheet = false
+                order = null
+                Toast.makeText(context, context.getString(R.string.toast_payment_success), Toast.LENGTH_LONG).show()
             }
-
-            historyRef.orderByChild("timestamp").startAt(System.currentTimeMillis().toDouble()).addChildEventListener(listener)
-            onDispose { historyRef.removeEventListener(listener) }
-        } else {
-            onDispose { }
-        }
+        } else null
+        onDispose { stop?.invoke() }
     }
 
     val features = listOf(
         R.string.premium_feat_1,
         R.string.premium_feat_2,
         R.string.premium_feat_3,
-        R.string.premium_feat_4
+        R.string.premium_feat_4,
+        R.string.premium_feat_5
     )
 
     Column(
@@ -1099,37 +1062,80 @@ fun PremiumScreen(viewModel: HomeViewModel, onBack: () -> Unit) {
             }
 
             item {
-                PricingTierCard(
-                    title = stringResource(R.string.premium_plan_monthly),
-                    price = "RM 9.90",
-                    subtitle = stringResource(R.string.premium_plan_monthly_sub),
-                    isSelected = selectedPlan == 0,
-                    onClick = { selectedPlan = 0 }
+                Text(
+                    stringResource(R.string.premium_free_vs_vip, cfg.freeDailyQuota),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp)
                 )
-                Spacer(Modifier.height(10.dp))
-                PricingTierCard(
-                    title = stringResource(R.string.premium_plan_yearly),
-                    price = "RM 89.90",
-                    subtitle = stringResource(R.string.premium_plan_yearly_sub),
-                    isSelected = selectedPlan == 1,
-                    isBestValue = true,
-                    onClick = { selectedPlan = 1 }
-                )
-                Spacer(Modifier.height(10.dp))
-                PricingTierCard(
-                    title = stringResource(R.string.premium_plan_lifetime),
-                    price = "RM 199.00",
-                    subtitle = stringResource(R.string.premium_plan_lifetime_sub),
-                    isSelected = selectedPlan == 2,
-                    onClick = { selectedPlan = 2 }
-                )
+            }
+
+            cfg.promoText?.let { promo ->
+                item {
+                    FinoraCard(
+                        containerColor = semantics.champagneContainer,
+                        borderColor = semantics.champagne.copy(alpha = 0.5f),
+                        contentPadding = PaddingValues(14.dp)
+                    ) {
+                        Text(promo, style = MaterialTheme.typography.bodyMedium, color = semantics.champagne, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    plans.forEachIndexed { index, p ->
+                        PricingTierCard(
+                            title = planTitle(p),
+                            price = p.priceLabel,
+                            subtitle = planSubtitle(p),
+                            isSelected = selectedPlan == index,
+                            isBestValue = p.bestValue,
+                            onClick = { selectedPlan = index; order = null }
+                        )
+                    }
+                }
+            }
+
+            // VIP account: binding to Google makes the entitlement follow the user to a new phone / reinstall.
+            item {
+                FinoraCard(contentPadding = PaddingValues(16.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(stringResource(R.string.premium_account_title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        if (googleEmail != null) {
+                            Text(stringResource(R.string.premium_account_linked, googleEmail ?: ""), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            Text(stringResource(R.string.premium_account_not_linked), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            OutlinedButton(onClick = {
+                                val activity = context as? Activity
+                                if (activity == null) {
+                                    Toast.makeText(context, context.getString(R.string.receiver_no_activity), Toast.LENGTH_SHORT).show()
+                                } else {
+                                    VipSync.signInWithGoogle(activity, scope) { email, error ->
+                                        if (email != null) {
+                                            googleEmail = email
+                                            accountUid = VipSync.currentUid()
+                                            VipSync.refresh(context) {
+                                                isLifetimeVip = VipUtils.isLifetimeVip(context)
+                                                vipExpiryTime = VipUtils.getVipExpiryTime(context)
+                                            }
+                                            Toast.makeText(context, context.getString(R.string.premium_account_ok, email), Toast.LENGTH_LONG).show()
+                                        } else {
+                                            Toast.makeText(context, context.getString(R.string.premium_account_failed, error ?: ""), Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                }
+                            }) { Text(stringResource(R.string.premium_account_btn)) }
+                        }
+                    }
+                }
             }
         }
 
         HorizontalDivider(color = semantics.hairline)
         Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(16.dp)) {
-            val priceStr = when (selectedPlan) { 0 -> "RM 9.90"; 1 -> "RM 89.90"; else -> "RM 199.00" }
-            val btnText = if (isVip && selectedPlan != 2) stringResource(R.string.premium_btn_renew, priceStr)
+            val priceStr = plan.priceLabel
+            val btnText = if (isVip && !plan.isLifetime) stringResource(R.string.premium_btn_renew, priceStr)
             else stringResource(R.string.premium_btn_pay, priceStr)
 
             Button(
@@ -1140,10 +1146,10 @@ fun PremiumScreen(viewModel: HomeViewModel, onBack: () -> Unit) {
                     contentColor = Color(0xFF141008)
                 ),
                 shape = RoundedCornerShape(14.dp),
-                enabled = !isLifetimeVip || selectedPlan != 2
+                enabled = !isLifetimeVip || !plan.isLifetime
             ) {
                 Text(
-                    text = if (isLifetimeVip && selectedPlan == 2) stringResource(R.string.premium_btn_owned) else btnText,
+                    text = if (isLifetimeVip && plan.isLifetime) stringResource(R.string.premium_btn_owned) else btnText,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -1155,9 +1161,8 @@ fun PremiumScreen(viewModel: HomeViewModel, onBack: () -> Unit) {
     }
 
     if (showPaymentSheet) {
-        val priceStr = when (selectedPlan) { 0 -> "RM 9.90"; 1 -> "RM 89.90"; else -> "RM 199.00" }
         ModalBottomSheet(
-            onDismissRequest = { showPaymentSheet = false },
+            onDismissRequest = { showPaymentSheet = false; order = null; orderError = false },
             sheetState = sheetState,
             containerColor = MaterialTheme.colorScheme.surface
         ) {
@@ -1173,7 +1178,7 @@ fun PremiumScreen(viewModel: HomeViewModel, onBack: () -> Unit) {
                 Spacer(Modifier.height(16.dp))
                 OutlinedTextField(
                     value = senderName,
-                    onValueChange = { senderName = it.uppercase() },
+                    onValueChange = { senderName = it.uppercase(); if (order != null) order = null },
                     label = { Text(stringResource(R.string.premium_sender_name_label)) },
                     placeholder = { Text(stringResource(R.string.premium_sender_name_hint)) },
                     supportingText = {
@@ -1184,36 +1189,67 @@ fun PremiumScreen(viewModel: HomeViewModel, onBack: () -> Unit) {
                 )
                 Spacer(Modifier.height(16.dp))
                 val nameReady = senderName.trim().length >= 3
-                AnimatedVisibility(visible = nameReady, enter = fadeIn() + expandVertically()) {
+                val currentOrder = order
+
+                if (currentOrder == null) {
+                    Button(
+                        enabled = nameReady && !orderLoading,
+                        onClick = {
+                            orderLoading = true; orderError = false
+                            baselineLifetime = VipUtils.isLifetimeVip(context)
+                            baselineExpiry = VipUtils.getVipExpiryTime(context)
+                            VipSync.createOrder(plan, senderName) { created ->
+                                orderLoading = false
+                                if (created == null) {
+                                    orderError = true
+                                } else {
+                                    order = created
+                                    accountUid = VipSync.currentUid()   // starts the live entitlement listener
+                                }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = semantics.champagne, contentColor = Color(0xFF141008)),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        if (orderLoading) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        else Text(stringResource(R.string.premium_order_continue), fontWeight = FontWeight.SemiBold)
+                    }
+                    if (!nameReady) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(stringResource(R.string.premium_name_too_short), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (orderError) {
+                        Spacer(Modifier.height(12.dp))
+                        Text(stringResource(R.string.premium_order_failed), color = semantics.expense, textAlign = TextAlign.Center, fontSize = 12.sp)
+                    }
+                } else {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("2. ${stringResource(R.string.premium_scan_to_pay, priceStr)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(stringResource(R.string.premium_pay_exact), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(currentOrder.amountLabel, style = MaterialTheme.typography.headlineMedium, color = semantics.champagne, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(4.dp))
+                        Text(stringResource(R.string.premium_order_ref, currentOrder.id), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(12.dp))
                         Image(painter = painterResource(id = R.drawable.duitnow_qr), contentDescription = "QR", modifier = Modifier.size(200.dp).clip(RoundedCornerShape(12.dp)))
                         Spacer(Modifier.height(14.dp))
                         Text(stringResource(R.string.premium_exact_amount_warning), color = semantics.expense, fontSize = 12.sp, textAlign = TextAlign.Center, fontWeight = FontWeight.Medium)
-                    }
-                }
-                if (!nameReady) {
-                    Box(
-                        modifier = Modifier.size(190.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(stringResource(R.string.premium_name_too_short), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
-                    }
-                }
-                Spacer(Modifier.height(20.dp))
-                if (nameReady) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Text(stringResource(R.string.premium_waiting_payment), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.height(6.dp))
+                        Text(stringResource(R.string.premium_order_hint), fontSize = 11.sp, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(16.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(stringResource(R.string.premium_waiting_payment), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                        }
                     }
                 }
                 Spacer(Modifier.height(16.dp))
                 TextButton(onClick = {
                     val subject = context.getString(R.string.premium_support_email_subject, senderName.ifBlank { "Unknown" })
                     val timeStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
-                    val body = context.getString(R.string.premium_support_email_body, senderName.ifBlank { "N/A" }, priceStr, timeStr)
+                    val amountText = order?.amountLabel ?: plan.priceLabel
+                    val body = context.getString(R.string.premium_support_email_body, senderName.ifBlank { "N/A" }, amountText, timeStr) +
+                        (order?.let { "\nOrder: ${it.id}" } ?: "")
                     val intent = Intent(Intent.ACTION_SENDTO).apply {
                         data = Uri.parse("mailto:")
                         putExtra(Intent.EXTRA_EMAIL, arrayOf("rightstar.eshop@gmail.com"))
@@ -1274,6 +1310,23 @@ fun PremiumScreen(viewModel: HomeViewModel, onBack: () -> Unit) {
             }
         )
     }
+}
+
+@Composable
+private fun planTitle(plan: VipPlan): String = when (plan.id) {
+    "monthly" -> stringResource(R.string.premium_plan_monthly)
+    "yearly" -> stringResource(R.string.premium_plan_yearly)
+    "lifetime" -> stringResource(R.string.premium_plan_lifetime)
+    else -> plan.title ?: plan.id
+}
+
+@Composable
+private fun planSubtitle(plan: VipPlan): String = when {
+    plan.id == "monthly" -> stringResource(R.string.premium_plan_monthly_sub)
+    plan.id == "yearly" -> stringResource(R.string.premium_plan_yearly_sub)
+    plan.id == "lifetime" -> stringResource(R.string.premium_plan_lifetime_sub)
+    plan.isLifetime -> stringResource(R.string.premium_plan_lifetime_sub)
+    else -> stringResource(R.string.premium_plan_days_sub, plan.days)
 }
 
 @Composable

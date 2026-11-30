@@ -58,14 +58,22 @@ object RedeemManager {
     }
 
     private fun lookupAndClaim(context: Context, code: String, uid: String, onResult: (Result) -> Unit) {
-        val ref = FirebaseDatabase.getInstance(DB_URL).getReference("redeem_codes/${hashCode(code)}")
+        val hash = hashCode(code)
+        val ref = FirebaseDatabase.getInstance(DB_URL).getReference("redeem_codes/$hash")
         ref.get()
             .addOnSuccessListener { snap ->
                 if (!snap.exists()) { onResult(Result.Invalid); return@addOnSuccessListener }
-                if (snap.child("claimedBy").exists()) { onResult(Result.AlreadyUsed); return@addOnSuccessListener }
-                val plan = snap.child("plan").getValue(String::class.java)
-                val days = snap.child("days").getValue(Long::class.java) ?: 0L
-                if (plan != "LIFETIME" && days <= 0L) { onResult(Result.Invalid); return@addOnSuccessListener }
+                val plan = snap.child("plan").getValue(String::class.java) ?: ""
+                val days = (snap.child("days").value as? Number)?.toLong() ?: 0L
+                if (plan != "LIFETIME" && !(plan == "DAYS" && days > 0L)) { onResult(Result.Invalid); return@addOnSuccessListener }
+                val claimedBy = snap.child("claimedBy").getValue(String::class.java)
+
+                // Finish a previous attempt that claimed the code but lost the network before writing the grant.
+                if (claimedBy != null) {
+                    if (claimedBy == uid) grantAndFinish(context, uid, hash, plan, days, onResult)
+                    else onResult(Result.AlreadyUsed)
+                    return@addOnSuccessListener
+                }
 
                 ref.child("claimedBy").runTransaction(object : Transaction.Handler {
                     override fun doTransaction(currentData: MutableData): Transaction.Result {
@@ -78,18 +86,23 @@ object RedeemManager {
                         when {
                             error != null -> onResult(Result.Unavailable)
                             !committed -> onResult(Result.AlreadyUsed)
-                            plan == "LIFETIME" -> {
-                                VipUtils.grantLifetime(context)
-                                onResult(Result.Lifetime)
-                            }
-                            else -> {
-                                VipUtils.extendDays(context, days)
-                                onResult(Result.Days(days))
-                            }
+                            else -> grantAndFinish(context, uid, hash, plan, days, onResult)
                         }
                     }
                 })
             }
             .addOnFailureListener { onResult(Result.Unavailable) }
+    }
+
+    /** Records the entitlement on the server (so it follows the account), then mirrors it locally. */
+    private fun grantAndFinish(
+        context: Context, uid: String, hash: String, plan: String, days: Long, onResult: (Result) -> Unit
+    ) {
+        VipSync.writeCodeGrant(uid, hash, plan, days) { ok ->
+            if (!ok) { onResult(Result.Unavailable); return@writeCodeGrant }
+            VipSync.refresh(context) {
+                if (plan == "LIFETIME") onResult(Result.Lifetime) else onResult(Result.Days(days))
+            }
+        }
     }
 }

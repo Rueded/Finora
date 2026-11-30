@@ -1,0 +1,9 @@
+{
+  "plans": {
+    "monthly":  { "priceCents": 990,   "days": 30,  "sort": 1 },
+    "yearly":   { "priceCents": 8990,  "days": 365, "sort": 2, "bestValue": true },
+    "lifetime": { "priceCents": 19900, "days": 0,   "sort": 3 }
+  },
+  "freeDailyQuota": 5,
+  "promoText": ""
+}

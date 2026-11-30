@@ -3,15 +3,27 @@
     ".read": false,
     ".write": false,
 
-    "global_payments": {
-      "history": {
-        ".read": true,
+    "app_config": {
+      ".read": true,
+      ".write": "auth != null && (auth.uid === 'PASTE_YOUR_ADMIN_UID_HERE' || auth.uid === 'PASTE_SECOND_ADMIN_UID_HERE')"
+    },
 
-        "$receiptId": {
-          ".write": "auth != null && auth.uid === 'PASTE_YOUR_ADMIN_UID_HERE'",
+    "orders": {
+      ".read": "auth != null && (auth.uid === 'PASTE_YOUR_ADMIN_UID_HERE' || auth.uid === 'PASTE_SECOND_ADMIN_UID_HERE')",
+      ".indexOn": ["status"],
+      "$orderId": {
+        ".read": "auth != null && data.child('uid').val() === auth.uid",
+        ".write": "auth != null && (auth.uid === 'PASTE_YOUR_ADMIN_UID_HERE' || auth.uid === 'PASTE_SECOND_ADMIN_UID_HERE' || (!data.exists() && newData.child('uid').val() === auth.uid && newData.child('status').val() === 'pending'))",
+        ".validate": "newData.hasChildren(['uid','plan','amountCents','status','createdAt']) && (newData.child('status').val() === 'pending' || newData.child('status').val() === 'paid') && newData.child('amountCents').isNumber() && newData.child('plan').isString() && root.child('app_config/vip/plans').child(newData.child('plan').val()).child('priceCents').exists() ? (newData.child('amountCents').val() >= root.child('app_config/vip/plans').child(newData.child('plan').val()).child('priceCents').val() + 1 && newData.child('amountCents').val() <= root.child('app_config/vip/plans').child(newData.child('plan').val()).child('priceCents').val() + 9) : true"
+      }
+    },
 
-          "claimed": {
-            ".write": "(!data.exists() || data.val() === false) && newData.val() === true"
+    "entitlements": {
+      "$uid": {
+        ".read": "auth != null && (auth.uid === $uid || auth.uid === 'PASTE_YOUR_ADMIN_UID_HERE' || auth.uid === 'PASTE_SECOND_ADMIN_UID_HERE')",
+        "grants": {
+          "$grantId": {
+            ".write": "auth != null && (auth.uid === 'PASTE_YOUR_ADMIN_UID_HERE' || auth.uid === 'PASTE_SECOND_ADMIN_UID_HERE' || (auth.uid === $uid && !data.exists() && newData.child('source').val() === 'code' && root.child('redeem_codes').child($grantId).child('claimedBy').val() === auth.uid && newData.child('plan').val() === root.child('redeem_codes').child($grantId).child('plan').val() && (newData.child('plan').val() === 'LIFETIME' || newData.child('days').val() === root.child('redeem_codes').child($grantId).child('days').val())))"
           }
         }
       }
@@ -20,7 +32,7 @@
     "redeem_codes": {
       "$codeHash": {
         ".read": "auth != null",
-        ".write": "auth != null && auth.uid === 'PASTE_YOUR_ADMIN_UID_HERE'",
+        ".write": "auth != null && (auth.uid === 'PASTE_YOUR_ADMIN_UID_HERE' || auth.uid === 'PASTE_SECOND_ADMIN_UID_HERE')",
 
         "claimedBy": {
           ".write": "auth != null && data.parent().exists() && !data.exists() && newData.val() === auth.uid"

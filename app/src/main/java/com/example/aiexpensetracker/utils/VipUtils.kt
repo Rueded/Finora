@@ -76,6 +76,11 @@ object VipUtils {
         return newExpiry
     }
 
+    fun setExpiry(context: Context, expiresAt: Long) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putLong(KEY_EXPIRY_TIME, expiresAt).apply()
+    }
+
     /** Removes all local VIP state (debug tooling only). */
     fun clearAll(context: Context) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

@@ -150,7 +150,7 @@ fun ManageTab(
     }
 
     val isVip = VipUtils.isUserVip(context)
-    val maxFreeQuota = 5
+    val maxFreeQuota = com.example.aiexpensetracker.utils.VipConfig.freeDailyQuota(context)
     val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
     val lastUsageDate = prefs.getString("last_ai_usage_date", "")
     val currentUsage = if (todayStr == lastUsageDate) prefs.getInt("daily_ai_usage", 0) else 0

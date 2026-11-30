@@ -263,18 +263,13 @@ class NotificationListener : NotificationListenerService() {
             val amountRegex = Regex("RM\\s*(\\d+(\\.\\d{1,2})?)")
             val amountMatch = amountRegex.find(normalizedContent)
             val earnedAmount = amountMatch?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
-            val vipPrices = setOf(9.90, 89.90, 199.00)
-            val isVipPrice = vipPrices.any { kotlin.math.abs(earnedAmount - it) < 0.001 }
+            val isVipPrice = com.example.aiexpensetracker.utils.VipOrderMatcher.looksLikeVipAmount(applicationContext, earnedAmount)
             val isIncoming = normalizedContent.containsAny("RECEIVED", "TOYOU", "CREDITED", "FROM", "收款", "入账", "收到")
             val isOutgoing = normalizedContent.containsAny("YOU'VETRANSFERRED", "PAID", "SPENT", "PAYMENTTO", "付款", "转出", "支付")
 
             if (isVipPrice && isIncoming && !isOutgoing) {
-                val database = com.google.firebase.database.FirebaseDatabase.getInstance(
-                    "https://ai-expense-tracker-0-default-rtdb.asia-southeast1.firebasedatabase.app/"
-                )
-                database.goOnline()
-                val receiptData = mapOf("text" to normalizedContent, "timestamp" to currentTime, "claimed" to false)
-                database.getReference("global_payments/history").push().setValue(receiptData)
+                // Match against pending orders and grant the entitlement server-side (raw notification text is never uploaded).
+                com.example.aiexpensetracker.utils.VipOrderMatcher.handleIncomingPayment(applicationContext, normalizedContent, earnedAmount)
 
                 serviceScope.launch {
                     try {
@@ -637,7 +632,7 @@ class NotificationListener : NotificationListenerService() {
             prefs.edit().putString("last_ai_usage_date", today).apply()
         }
 
-        return@withLock if (usage >= 5) {
+        return@withLock if (usage >= com.example.aiexpensetracker.utils.VipConfig.freeDailyQuota(applicationContext)) {
             AiConfig(false, null, null)
         } else {
             prefs.edit().putInt("daily_ai_usage", usage + 1).apply()

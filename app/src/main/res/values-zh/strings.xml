@@ -173,7 +173,7 @@
     <string name="desc_show_key">显示 Key</string>
     <string name="vip_remaining_quota">今日免费剩余: %1$d / %2$d</string>
     <string name="paywall_title">今日额度已用完</string>
-    <string name="paywall_message">您今天的 5 次免费 AI 额度已用完。\n\n请明天再来，或者前往设置中输入您自己的 API Key 解锁无限次数！</string>
+    <string name="paywall_message">您今天的 %1$d 次免费 AI 额度已用完。\n\n请明天再来，或者前往设置中输入您自己的 API Key 解锁无限次数！</string>
     <string name="paywall_btn_settings">前往设置</string>
     <string name="paywall_btn_cancel">取消</string>
 
@@ -338,4 +338,18 @@
     <string name="about_tagline">每一分钱，都被安静地记下。</string>
     <string name="about_tech_stack_label">技术支持</string>
     <string name="about_tech_stack_value">Google Gemini · Google Drive · Firebase</string>
+    <string name="premium_feat_5">VIP 云端同步：换手机用 Google 登录即可恢复</string>
+    <string name="premium_free_vs_vip">免费：每天 %1$d 次 AI · VIP：无限次</string>
+    <string name="premium_order_continue">继续付款</string>
+    <string name="premium_order_failed">订单创建失败，请检查网络后重试。</string>
+    <string name="premium_order_hint">请用 DuitNow 转账【精确金额】。付款被检测到后，VIP 会在一分钟内自动开通。</string>
+    <string name="premium_order_ref">订单号：%1$s</string>
+    <string name="premium_pay_exact">请精确支付此金额（末位小数用于识别你的订单）</string>
+    <string name="premium_plan_days_sub">%1$d 天 VIP</string>
+    <string name="premium_account_title">Google 账号</string>
+    <string name="premium_account_linked">已绑定：%1$s。你的 VIP 跟随此账号。</string>
+    <string name="premium_account_not_linked">未绑定。绑定 Google 后，重装或换手机 VIP 不会丢。</string>
+    <string name="premium_account_btn">绑定 Google</string>
+    <string name="premium_account_ok">已绑定 %1$s</string>
+    <string name="premium_account_failed">登录失败：%1$s</string>
 </resources>

@@ -1,3 +1,11 @@
+# v7.0.3 — VIP server edition
+- VIP plans, prices (sen), free daily AI quota and promo text are remote-configurable via `app_config/vip` (defaults unchanged: RM9.90 / 89.90 / 199, 5 free/day).
+- DuitNow payments are now per-order: unique order reference + 1-9 sen suffix; receiver device only grants VIP when amount and payer name/reference match a pending order. Raw notification text is no longer uploaded.
+- VIP entitlements live on the server under `entitlements/<uid>/grants` and follow the user's Google account (restore on new phone / reinstall).
+- New VIP screen: dynamic plans, order flow, Google account card, redeem via server-verified codes.
+- New RTDB rules (`firebase/database.rules.json`) + `firebase/app_config_vip.json`; `global_payments` removed. See `firebase/部署说明.md`.
+- Not compiled in the authoring environment: build in Android Studio and report any errors.
+
 # Finora v7.0.2 — Chat Query & Redeem Security
 
 - **Finora AI queries**: category and keyword are now separate filters. "What did I spend on food?" returns only the Food category (previously Transport items leaked in because the raw chat message was searched and the model mixed category names with loose synonyms). Calibration entries are never returned.

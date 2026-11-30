@@ -175,6 +175,7 @@ fun HomeScreen(
     var pendingExportRangeLabel by remember { mutableStateOf("All Time") }
     var showExitDemoDialog by remember { mutableStateOf(false) }
     val updateInfo by viewModel.updateInfo.collectAsState()
+    val forceUpdate by viewModel.forceUpdate.collectAsState()
     val editRequest by viewModel.editRequest.collectAsState()
     val widgetAction by viewModel.widgetAction.collectAsState()
 
@@ -277,6 +278,7 @@ fun HomeScreen(
     }
 
     LaunchedEffect(Unit) {
+        viewModel.applyCachedForceUpdate(context)
         viewModel.checkForUpdates(context, showToastIfLatest = false)
     }
 
@@ -751,7 +753,7 @@ fun HomeScreen(
                     Text(stringResource(R.string.paywall_title), fontWeight = FontWeight.SemiBold)
                 }
             },
-            text = { Text(stringResource(R.string.paywall_message), style = MaterialTheme.typography.bodyMedium) },
+            text = { Text(stringResource(R.string.paywall_message, com.example.aiexpensetracker.utils.VipConfig.freeDailyQuota(context)), style = MaterialTheme.typography.bodyMedium) },
             confirmButton = {
                 Button(onClick = {
                     viewModel.dismissPaywall()
@@ -770,7 +772,11 @@ fun HomeScreen(
 
     if (updateInfo != null) {
         AlertDialog(
-            onDismissRequest = { viewModel.dismissUpdateDialog() },
+            onDismissRequest = { if (!forceUpdate) viewModel.dismissUpdateDialog() },
+            properties = androidx.compose.ui.window.DialogProperties(
+                dismissOnBackPress = !forceUpdate,
+                dismissOnClickOutside = !forceUpdate
+            ),
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.CloudDownload, null, tint = MaterialTheme.colorScheme.primary)
@@ -780,6 +786,14 @@ fun HomeScreen(
             },
             text = {
                 Column(modifier = Modifier.fillMaxWidth()) {
+                    if (forceUpdate) {
+                        Text(
+                            text = if (isZh) "此版本已停止支持，请更新后继续使用。" else "This version is no longer supported. Please update to continue.",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Spacer(Modifier.height(8.dp))
+                    }
                     Text(
                         text = stringResource(R.string.update_version, updateInfo!!.versionName),
                         color = MaterialTheme.colorScheme.primary,
@@ -804,8 +818,14 @@ fun HomeScreen(
                 }) { Text(stringResource(R.string.update_now)) }
             },
             dismissButton = {
-                TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
-                    Text(stringResource(R.string.update_later), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (forceUpdate) {
+                    TextButton(onClick = { (context as? android.app.Activity)?.finishAffinity() }) {
+                        Text(if (isZh) "退出 App" else "Exit app", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
+                        Text(stringResource(R.string.update_later), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         )

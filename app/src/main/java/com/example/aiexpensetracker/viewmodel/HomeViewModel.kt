@@ -30,6 +30,8 @@ import com.example.aiexpensetracker.utils.EncryptionHelper
 import com.example.aiexpensetracker.utils.ImageUtils
 import com.example.aiexpensetracker.utils.ReportExporter
 import com.example.aiexpensetracker.utils.ZipUtils
+import com.example.aiexpensetracker.utils.VipConfig
+import com.example.aiexpensetracker.utils.VipSync
 import com.example.aiexpensetracker.utils.VipUtils
 import com.example.aiexpensetracker.network.ReceiptAnalysis
 import com.google.android.gms.auth.api.signin.GoogleSignIn
@@ -102,7 +104,11 @@ data class AppUpdateInfo(
     val versionCode: Int = 0,
     val versionName: String = "",
     val changelog: String = "",
-    val downloadUrl: String = ""
+    val downloadUrl: String = "",
+    /** Installed builds older than this are locked out until updated (0 = no forced update). */
+    val minVersionCode: Int = 0,
+    /** When true, [versionCode] itself is mandatory. */
+    val force: Boolean = false
 )
 
 const val TYPE_ADJUST = "ADJUST"
@@ -283,9 +289,41 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val _updateInfo = kotlinx.coroutines.flow.MutableStateFlow<AppUpdateInfo?>(null)
     val updateInfo: kotlinx.coroutines.flow.StateFlow<AppUpdateInfo?> = _updateInfo
 
-    // 关闭更新弹窗
+    private val _forceUpdate = kotlinx.coroutines.flow.MutableStateFlow(false)
+    /** True while this build is below the server's minimum version: the UI must block everything but update/exit. */
+    val forceUpdate: kotlinx.coroutines.flow.StateFlow<Boolean> = _forceUpdate
+
+    // 关闭更新弹窗（强制更新时不可关闭）
     fun dismissUpdateDialog() {
+        if (_forceUpdate.value) return
         _updateInfo.value = null
+    }
+
+    private fun currentVersionCode(context: android.content.Context): Int {
+        val pInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) pInfo.longVersionCode.toInt()
+        else @Suppress("DEPRECATION") pInfo.versionCode
+    }
+
+    /**
+     * Re-applies the last known forced-update requirement without network, so going offline does not unlock an
+     * outdated build. Called on startup before the server answers.
+     */
+    fun applyCachedForceUpdate(context: android.content.Context) {
+        try {
+            val sp = context.getSharedPreferences("ai_tracker_prefs", android.content.Context.MODE_PRIVATE)
+            val required = sp.getInt("force_min_version_code", 0)
+            if (required > currentVersionCode(context)) {
+                _updateInfo.value = AppUpdateInfo(
+                    versionCode = required,
+                    versionName = sp.getString("force_version_name", "") ?: "",
+                    changelog = sp.getString("force_changelog", "") ?: "",
+                    downloadUrl = sp.getString("force_download_url", "") ?: "",
+                    minVersionCode = required, force = true
+                )
+                _forceUpdate.value = true
+            }
+        } catch (_: Exception) {}
     }
 
     // 🟢 检查更新的核心逻辑
@@ -311,11 +349,26 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                         pInfo.versionCode
                     }
 
-                    // 比较版本：如果云端版本 > 当前版本，弹出更新
-                    if (info.versionCode > currentVersionCode) {
+                    // 强制更新：当前版本低于 minVersionCode，或 force=true 且有更新版本
+                    val mustUpdate = info.minVersionCode > currentVersionCode ||
+                        (info.force && info.versionCode > currentVersionCode)
+                    val sp = context.getSharedPreferences("ai_tracker_prefs", android.content.Context.MODE_PRIVATE)
+                    if (mustUpdate) {
+                        sp.edit()
+                            .putInt("force_min_version_code", maxOf(info.minVersionCode, info.versionCode))
+                            .putString("force_version_name", info.versionName)
+                            .putString("force_changelog", info.changelog)
+                            .putString("force_download_url", info.downloadUrl)
+                            .apply()
+                        _forceUpdate.value = true
                         _updateInfo.value = info
                     } else {
-                        if (showToastIfLatest) {
+                        sp.edit().remove("force_min_version_code").apply()
+                        _forceUpdate.value = false
+                        // 比较版本：如果云端版本 > 当前版本，弹出可选更新
+                        if (info.versionCode > currentVersionCode) {
+                            _updateInfo.value = info
+                        } else if (showToastIfLatest) {
                             android.widget.Toast.makeText(context, "You are on the latest version! 🎉", android.widget.Toast.LENGTH_SHORT).show()
                         }
                     }
@@ -517,7 +570,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
             // 切回主线程更新 UI 状态
             withContext(Dispatchers.Main) {
-                if (usage >= 5) {
+                if (usage >= VipConfig.freeDailyQuota(getApplication())) {
                     onLimitReached() // ❌ 没额度了，拦截！
                 } else {
                     prefs.edit().putInt("daily_ai_usage", usage + 1).apply()
@@ -980,6 +1033,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
+        // Remote pricing / free quota, and (only if this install already has an account) the server-side VIP entitlement.
+        VipConfig.refresh(getApplication())
+        VipSync.refresh(getApplication())
+
         // 🟢 2. 新增：App 启动时，让云糯分析并预测哥哥的消费习惯
         generateSmartPrediction()
 
@@ -1303,7 +1360,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     val today = AiProcessor.getNetworkDate()
                     val lastDate = prefs.getString("last_ai_usage_date", "")
                     var usage = if (today == lastDate) prefs.getInt("daily_ai_usage", 0) else 0
-                    if (usage >= 5) break
+                    if (usage >= VipConfig.freeDailyQuota(getApplication())) break
                     prefs.edit().putString("last_ai_usage_date", today).putInt("daily_ai_usage", usage + 1).apply()
                 }
                 val fullText = "App: ${item.packageName} (${item.accountName}). Title: ${item.title}. Message: ${item.text}"
