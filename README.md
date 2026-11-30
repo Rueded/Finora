@@ -34,10 +34,7 @@
   <img src="docs/screenshots/chat.jpg" width="19%" alt="Finora AI" />
   <br/>
   <sub>Home · Statistics · Breakdown · Budget · Finora AI — captured in Demo Mode, no real data.</sub>
-  <br/><br/>
-  <img src="docs/screenshots/chat_cards.jpg" width="26%" alt="Finora AI with live transaction cards" />
   <br/>
-  <sub>Ask in plain language — matching transactions come back as live, editable cards.</sub>
 </div>
 
 <br/>
