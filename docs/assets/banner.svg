@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" width="1280" height="400" role="img" aria-label="Finora — Every ringgit, quietly accounted for.">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0E0F13"/>
+      <stop offset="1" stop-color="#09090B"/>
+    </linearGradient>
+    <radialGradient id="glow" cx=".82" cy=".1" r=".7">
+      <stop offset="0" stop-color="#C69D52" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#C69D52" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="plat" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F7F8FA"/>
+      <stop offset="1" stop-color="#D5D9E2"/>
+    </linearGradient>
+    <linearGradient id="champ" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#EED69F"/>
+      <stop offset="1" stop-color="#C69D52"/>
+    </linearGradient>
+    <linearGradient id="rule" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#C69D52"/>
+      <stop offset="1" stop-color="#C69D52" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="400" rx="28" fill="url(#bg)"/>
+  <rect width="1280" height="400" rx="28" fill="url(#glow)"/>
+  <rect x="1" y="1" width="1278" height="398" rx="27" fill="none" stroke="#FFFFFF" stroke-opacity=".07" stroke-width="2"/>
+
+  <!-- emblem -->
+  <g transform="translate(120 96)">
+    <rect width="208" height="208" rx="48" fill="#121215"/>
+    <rect x="1.5" y="1.5" width="205" height="205" rx="46.5" fill="none" stroke="#C69D52" stroke-opacity=".35" stroke-width="3"/>
+    <g transform="translate(52 52) scale(2.2)">
+      <path d="M8.5,3 L41.5,3 L33.5,11 L16.5,11 L16.5,45 L8.5,45 Z" fill="url(#plat)"/>
+      <path d="M19.8,19.5 L35.2,19.5 L27.2,27.5 L19.8,27.5 Z" fill="url(#champ)"/>
+    </g>
+  </g>
+
+  <!-- wordmark -->
+  <text x="388" y="218" font-family="'Inter','SF Pro Display','Segoe UI',Helvetica,Arial,sans-serif" font-size="112" font-weight="700" letter-spacing="-3" fill="#F4F5F8">Finora</text>
+  <rect x="392" y="244" width="220" height="3" rx="1.5" fill="url(#rule)"/>
+  <text x="390" y="290" font-family="'Inter','SF Pro Display','Segoe UI',Helvetica,Arial,sans-serif" font-size="32" font-weight="400" letter-spacing=".5" fill="#A7ABB7">Every ringgit, quietly accounted for.</text>
+  <text x="392" y="334" font-family="'Inter','SF Pro Display','Segoe UI',Helvetica,Arial,sans-serif" font-size="18" font-weight="600" letter-spacing="3.2" fill="#C69D52">AUTOMATIC  ·  PRIVATE  ·  AI-ASSISTED</text>
+</svg>

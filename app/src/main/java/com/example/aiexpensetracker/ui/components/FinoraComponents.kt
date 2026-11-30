@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.AccountBalance
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AttachMoney
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.Home
@@ -143,10 +144,14 @@ fun FinoraAmountText(
     style: TextStyle = FinoraNumericStyles.row,
     includeDecimals: Boolean = true
 ) {
+    // A negative amount carries its own sign: render it once, in front of the currency ("-RM 100.00"),
+    // and never stack it on top of a caller-supplied "-" prefix (which used to give "-RM -100.00").
+    val isNegative = amount < 0
+    val shownPrefix = if (isNegative) "-" else prefix
     val display = if (!isVisible) {
-        "$prefix$currency ••••"
+        "$shownPrefix$currency ••••"
     } else {
-        "$prefix$currency ${formatCurrency(amount, includeDecimals)}"
+        "$shownPrefix$currency ${formatCurrency(kotlin.math.abs(amount), includeDecimals)}"
     }
     Text(
         text = display,
@@ -247,6 +252,7 @@ fun CategoryIconBadge(
     val lower = category.lowercase(Locale.ROOT)
     val icon: ImageVector = when {
         type == "TRANSFER" -> Icons.Outlined.SwapHoriz
+        type == "ADJUST" -> Icons.Outlined.Tune
         lower.contains("food") || lower.contains("饮食") -> Icons.Outlined.Restaurant
         lower.contains("transport") || lower.contains("交通") -> Icons.Outlined.DirectionsCar
         lower.contains("shop") || lower.contains("购物") -> Icons.Outlined.ShoppingBag
@@ -264,12 +270,12 @@ fun CategoryIconBadge(
 
     val tint = when {
         type == "INCOME" -> semantics.income
-        type == "TRANSFER" -> semantics.transfer
+        type == "TRANSFER" || type == "ADJUST" -> semantics.transfer
         else -> MaterialTheme.colorScheme.primary
     }
     val container = when {
         type == "INCOME" -> semantics.incomeContainer
-        type == "TRANSFER" -> semantics.transferContainer
+        type == "TRANSFER" || type == "ADJUST" -> semantics.transferContainer
         else -> MaterialTheme.colorScheme.surfaceVariant
     }
 

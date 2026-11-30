@@ -51,6 +51,7 @@ class FinoraWidgetProvider : AppWidgetProvider() {
                     when (e.type) {
                         "INCOME" -> netWorth += e.amount
                         "EXPENSE" -> netWorth -= e.amount
+                        "ADJUST" -> netWorth += e.amount
                     }
                 }
 

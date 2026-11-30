@@ -1,3 +1,14 @@
+# Finora v7.0.1 — Demo & Calibration Fixes
+
+- **Demo Mode is now a true sandbox**: accounts, subscriptions, pending notifications, AI chat history and AI reports are held in memory. Calibrating, dismissing, adding or deleting inside Demo Mode no longer reads or writes the real database (previously calibration silently did nothing in Demo Mode, and could alter a real account that shared a name such as `Cash`).
+- **Demo balances**: opening balances are back-solved from the sample ledger so every demo account is positive (TNG eWallet used to go negative).
+- **Pending Review → Dismiss / Confirm / Retry AI** now work in Demo Mode.
+- **Demo AI budget**: AI Advisor reports use the active budget (RM 3,500 in Demo) instead of the real preference.
+- **Balance calibration is auditable**: calibrating books a *Balance Adjustment* entry (`ADJUST`) in the ledger instead of silently rewriting the opening balance. It affects the account balance and Total Balance only — never income, expense, budget or stats. Delete the entry to undo. Included in the widget total, CSV and PDF exports.
+- **Negative amounts**: fixed the duplicated sign (`-RM -100.00` → `-RM 100.00`) in account chips and every `FinoraAmountText`.
+
+---
+
 # Finora v7.0.0 — Release Notes / 更新日志
 
 > Honest summary of all verified changes in v7.0.0 compared to v6.x.
@@ -21,7 +32,7 @@
 - Upgraded **Finora AI Chat**: persisted chat history in Room (`chat_messages`), added multi-turn conversation context + live financial snapshot awareness, multi-item logging in one message, `UPDATE_LAST` / `DELETE_LAST` voice/text corrections, live-updating attached expense cards, and a one-tap jump-to-month action.
 
 ### Accounting Logic, Exports & Quality of Life
-- **Cumulative Total Balance**: Home Balance carries over all historical account balances, incomes, and expenses instead of calculating `monthIncome - monthExpense` alone; adjusting an account balance updates `initialBalance` instead of creating synthetic transactions.
+- **Cumulative Total Balance**: Home Balance carries over all historical account balances, incomes, and expenses instead of calculating `monthIncome - monthExpense` alone; calibrating an account balance now books a visible *Balance Adjustment* ledger entry (type `ADJUST`) — see v7.0.1 notes below.
 - **Multi-Currency Support & Claim Tracking (DB v11)**: Added `MYR`, `SGD`, `USD`, `CNY`, `THB`, `EUR`, `GBP`, `JPY`, `AUD`, `IDR` support in manual entry, AI parsing, chat, and regex templates with 24h cached conversion rates; added `Pending Claim` / `Settled` tracking and filter chips.
 - **Transaction Attribution & Drafts (DB v12)**: Added subtle `recordSource` labels (`AI Extraction`, `Instant Rule`, `Receipt OCR`, `AI Chat`, `Manual Entry`, etc.) + expandable raw notification text in transaction details, duplicate detection within ±5 minutes, and **Save as Draft** prompts on closing unsaved manual entries.
 - **Month Swipe & MoM Badge**: Added horizontal swipe gestures across Transactions, Stats, and Budget tabs to switch months, plus Month-over-Month spending delta badges.

@@ -901,7 +901,8 @@ fun TransactionsTab(
                                     onClick = {
                                         if (inSelectionMode) {
                                             selectedIds = if (isRowSelected) selectedIds - expense.id else selectedIds + expense.id
-                                        } else {
+                                        } else if (expense.type != "ADJUST") {
+                                            // Calibration entries are audit records: view/delete only, not editable.
                                             onEditExpense(expense)
                                         }
                                     },

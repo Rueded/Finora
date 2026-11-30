@@ -13,6 +13,8 @@ import com.example.aiexpensetracker.R
 import com.example.aiexpensetracker.database.AccountEntity
 import com.example.aiexpensetracker.database.AnalysisReportEntity
 import com.example.aiexpensetracker.database.AppDatabase
+import com.example.aiexpensetracker.database.ChatDao
+import com.example.aiexpensetracker.database.ChatMessageEntity
 import com.example.aiexpensetracker.database.ExpenseEntity
 // 🟢 1. 必须导入这个，否则 'IgnoredEntity' 报红
 import com.example.aiexpensetracker.database.IgnoredEntity
@@ -50,6 +52,7 @@ import com.example.aiexpensetracker.network.DriveServiceHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -102,6 +105,22 @@ data class AppUpdateInfo(
     val downloadUrl: String = ""
 )
 
+const val TYPE_ADJUST = "ADJUST"
+
+/** Volatile chat store used by Demo Mode so demo conversations never reach the real chat history. */
+class InMemoryChatDao : ChatDao {
+    private val state = MutableStateFlow<List<ChatMessageEntity>>(emptyList())
+    private var nextId = 1
+    override fun getAllMessages(): Flow<List<ChatMessageEntity>> = state
+    override suspend fun insert(message: ChatMessageEntity): Long {
+        val id = if (message.id != 0) message.id else nextId++
+        state.update { cur -> cur.filterNot { it.id == id } + message.copy(id = id) }
+        return id.toLong()
+    }
+    override suspend fun clearAll() { state.value = emptyList() }
+    override suspend fun trimToLatest(keepCount: Int) { state.update { it.takeLast(keepCount) } }
+}
+
 class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val database = AppDatabase.getDatabase(application)
@@ -123,12 +142,31 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         if (_isDemoMode.value) DemoDataProvider.getDemoExpenses() else null
     )
 
+    // Demo sandbox: accounts / subscriptions / pending items live in memory so every action
+    // (calibrate, dismiss, add, delete) works in Demo Mode without ever touching the real database.
+    private val _demoAccounts = MutableStateFlow<List<AccountEntity>?>(
+        if (_isDemoMode.value) DemoDataProvider.getDemoAccounts() else null
+    )
+    private val _demoSubscriptions = MutableStateFlow<List<SubscriptionEntity>?>(
+        if (_isDemoMode.value) DemoDataProvider.getDemoSubscriptions() else null
+    )
+    private val _demoPending = MutableStateFlow<List<PendingNotificationEntity>?>(
+        if (_isDemoMode.value) DemoDataProvider.getDemoPending() else null
+    )
+    val demoChatDao: ChatDao = InMemoryChatDao()
+
     fun setDemoMode(enabled: Boolean) {
         getApplication<Application>().getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
             .edit().putBoolean("demo_mode_enabled", enabled).apply()
         _demoExpenses.value = if (enabled) DemoDataProvider.getDemoExpenses() else null
+        _demoAccounts.value = if (enabled) DemoDataProvider.getDemoAccounts() else null
+        _demoSubscriptions.value = if (enabled) DemoDataProvider.getDemoSubscriptions() else null
+        _demoPending.value = if (enabled) DemoDataProvider.getDemoPending() else null
+        if (enabled) viewModelScope.launch { demoChatDao.clearAll() }
+        _monthlyReport.value = null
         _isDemoMode.value = enabled
         refreshBudgets()
+        startListeningToReport()
         FinoraWidgetProvider.requestUpdate(getApplication())
     }
 
@@ -140,17 +178,19 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val _rawExpenses = combine(realExpensesFlow, _isDemoMode, _demoExpenses) { real, demo, demoList ->
         if (demo) demoList ?: DemoDataProvider.getDemoExpenses() else real
     }
-    private val _accounts = combine(realAccountsFlow, _isDemoMode) { real, demo ->
-        if (demo) DemoDataProvider.getDemoAccounts() else real
+    /** The ledger the UI is currently looking at (demo sandbox or the real database). */
+    val ledgerExpenses: Flow<List<ExpenseEntity>> get() = _rawExpenses
+    private val _accounts = combine(realAccountsFlow, _isDemoMode, _demoAccounts) { real, demo, demoList ->
+        if (demo) demoList ?: DemoDataProvider.getDemoAccounts() else real
     }
     val accounts = _accounts
-    val subscriptions = combine(realSubscriptionsFlow, _isDemoMode) { real, demo ->
-        if (demo) DemoDataProvider.getDemoSubscriptions() else real
+    val subscriptions = combine(realSubscriptionsFlow, _isDemoMode, _demoSubscriptions) { real, demo, demoList ->
+        if (demo) demoList ?: DemoDataProvider.getDemoSubscriptions() else real
     }
     val ignoredLogs = ignoredDao.getRecentLogs()
     val allLearnedHabits = learningDao.getAllLearnings()
-    val pendingNotifications = combine(realPendingFlow, _isDemoMode) { real, demo ->
-        if (demo) DemoDataProvider.getDemoPending() else real
+    val pendingNotifications = combine(realPendingFlow, _isDemoMode, _demoPending) { real, demo, demoList ->
+        if (demo) demoList ?: DemoDataProvider.getDemoPending() else real
     }
 
     private val _currentMonth = MutableStateFlow(System.currentTimeMillis())
@@ -1059,7 +1099,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         val currentMonthId = SimpleDateFormat("yyyy-MM", Locale.getDefault()).format(Date(_currentMonth.value))
         reportListeningJob = viewModelScope.launch(Dispatchers.IO) {
             analysisDao.getReport(currentMonthId).collect { report ->
-                _monthlyReport.value = report
+                // Demo reports are kept in memory only; never let the real report overwrite them.
+                if (!_isDemoMode.value) _monthlyReport.value = report
             }
         }
     }
@@ -1147,12 +1188,35 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         NotificationParserEngine.detectAccountName(pkg)
 
     fun dismissPendingNotification(item: PendingNotificationEntity) {
+        if (_isDemoMode.value) {
+            _demoPending.update { cur -> (cur ?: DemoDataProvider.getDemoPending()).filterNot { it.id == item.id } }
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             pendingDao.delete(item)
         }
     }
 
     fun retryPendingNotification(context: Context, item: PendingNotificationEntity) {
+        if (_isDemoMode.value) {
+            // Demo: no real AI call / quota. Simulate a successful recovery from the guessed values.
+            confirmPendingAsExpense(
+                item,
+                ExpenseEntity(
+                    amount = item.guessedAmount ?: 0.0,
+                    type = item.guessedType,
+                    merchant = "Kopitiam Classics",
+                    category = "Food",
+                    timestamp = item.timestamp,
+                    originalText = item.text,
+                    note = "",
+                    accountName = item.accountName,
+                    recordSource = "AI"
+                )
+            )
+            Toast.makeText(context, context.getString(R.string.toast_recover_success), Toast.LENGTH_SHORT).show()
+            return
+        }
         checkAiQuotaAndProceed(
             context = context,
             onLimitReached = { _showPaywall.value = true },
@@ -1206,13 +1270,21 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun confirmPendingAsExpense(item: PendingNotificationEntity, expense: ExpenseEntity) {
-        viewModelScope.launch(Dispatchers.IO) {
-            pendingDao.delete(item)
+        if (_isDemoMode.value) {
+            _demoPending.update { cur -> (cur ?: DemoDataProvider.getDemoPending()).filterNot { it.id == item.id } }
+        } else {
+            viewModelScope.launch(Dispatchers.IO) {
+                pendingDao.delete(item)
+            }
         }
         addExpense(expense)
     }
 
     fun retryAllPendingNotifications(context: Context) {
+        if (_isDemoMode.value) {
+            (_demoPending.value ?: DemoDataProvider.getDemoPending()).forEach { retryPendingNotification(context, it) }
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val pendingItems = pendingDao.getAllPendingOnce()
             if (pendingItems.isEmpty()) return@launch
@@ -1334,7 +1406,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                         }
 
                         val prefs = context.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
-                        val budget = prefs.getFloat("monthly_budget", 3000f).toDouble()
+                        // Use the active budget (demo-aware) instead of reading raw prefs.
+                        val budget = _monthlyBudget.value
                         val persona = prefs.getString("ai_persona", "NEUTRAL") ?: "NEUTRAL"
                         val currentLocale = androidx.core.os.LocaleListCompat.getAdjustedDefault()[0]
                         val lang = if (currentLocale?.language == "zh") "zh" else "en"
@@ -1357,7 +1430,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                         val report = AnalysisReportEntity(
                             monthId = currentMonthId, totalSpent = totalSpent, summaryText = insightText, persona = persona
                         )
-                        analysisDao.insert(report)
+                        if (_isDemoMode.value) _monthlyReport.value = report else analysisDao.insert(report)
 
                     } catch (e: Exception) {
                         e.printStackTrace()
@@ -1576,6 +1649,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     fun checkLatestExpenseForSubscription(context: Context, expense: ExpenseEntity) {
         viewModelScope.launch(Dispatchers.IO) {
             if (expense.id != 0 && !checkedSubExpenseIds.add(expense.id)) return@launch
+            if (_isDemoMode.value) return@launch
             if (subscriptionDao.countActiveByMerchant(expense.merchant) > 0) return@launch
             val prefs = context.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
             val ignoredIds = prefs.getStringSet("ignored_expense_ids", emptySet()) ?: emptySet()
@@ -1648,7 +1722,17 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     // 🟢 升级 3：确认保存 (修复一直弹新窗口的 Bug)
     fun confirmSubscription(suggestion: SubscriptionSuggestion, finalDate: Int, finalAmount: Double) {
         viewModelScope.launch(Dispatchers.IO) {
-            subscriptionDao.insert(SubscriptionEntity(
+            if (_isDemoMode.value) {
+                _demoSubscriptions.update { cur ->
+                    val list = cur ?: DemoDataProvider.getDemoSubscriptions()
+                    list + SubscriptionEntity(
+                        id = (list.maxOfOrNull { it.id } ?: 9000) + 1,
+                        merchant = suggestion.expense.merchant, amount = finalAmount,
+                        category = suggestion.expense.category, billingDate = finalDate,
+                        accountName = suggestion.expense.accountName
+                    )
+                }
+            } else subscriptionDao.insert(SubscriptionEntity(
                 merchant = suggestion.expense.merchant,
                 amount = finalAmount,
                 category = suggestion.expense.category,
@@ -1677,6 +1761,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteSubscription(sub: SubscriptionEntity) {
+        if (_isDemoMode.value) {
+            _demoSubscriptions.update { cur -> (cur ?: DemoDataProvider.getDemoSubscriptions()).filterNot { it.id == sub.id } }
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) { subscriptionDao.delete(sub) }
     }
 
@@ -1687,6 +1775,17 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         billingDate: Int,
         accountName: String
     ) {
+        if (_isDemoMode.value) {
+            _demoSubscriptions.update { cur ->
+                val list = cur ?: DemoDataProvider.getDemoSubscriptions()
+                list + SubscriptionEntity(
+                    id = (list.maxOfOrNull { it.id } ?: 9000) + 1,
+                    merchant = merchant.trim(), amount = amount, category = category,
+                    billingDate = billingDate.coerceIn(1, 31), accountName = accountName
+                )
+            }
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             if (accountDao.exists(accountName) == 0) {
                 accountDao.insert(AccountEntity(name = accountName))
@@ -1727,26 +1826,52 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) { ignoredDao.clearAll() }
     }
     fun addNewAccount(name: String) {
+        if (_isDemoMode.value) {
+            if (name.isNotBlank()) _demoAccounts.update { cur ->
+                val list = cur ?: DemoDataProvider.getDemoAccounts()
+                if (list.any { it.name == name }) list else list + AccountEntity(id = (list.maxOfOrNull { it.id } ?: 0) + 1, name = name)
+            }
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             if (name.isNotBlank() && accountDao.exists(name) == 0)
                 accountDao.insert(AccountEntity(name = name))
         }
     }
     fun deleteAccount(name: String) {
+        if (_isDemoMode.value) {
+            if (name != "Cash") _demoAccounts.update { cur -> (cur ?: DemoDataProvider.getDemoAccounts()).filterNot { it.name == name } }
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             if (name != "Cash") accountDao.deleteByName(name)
         }
     }
 
+    /**
+     * Balance calibration. Instead of silently rewriting the account's initial balance, we now book a
+     * visible "Balance Adjustment" entry (type ADJUST, signed amount) so the ledger stays auditable:
+     * the account balance matches reality, the entry shows up in the transaction list, and it never
+     * counts as income or expense in monthly stats / budgets.
+     */
     fun adjustAccountBalance(accountName: String, actualBalance: Double) {
         viewModelScope.launch(Dispatchers.IO) {
-            val currentAccounts = _accounts.first()
-            val targetAcc = currentAccounts.find { it.name == accountName } ?: return@launch
-            val currentCalcBalance = accountBalances.first().find { it.name == accountName }?.balance ?: targetAcc.initialBalance
-            val diff = actualBalance - currentCalcBalance
-            if (kotlin.math.abs(diff) < 0.001) return@launch
-            // Adjust initialBalance directly so historical/monthly spending & income stats remain 100% accurate.
-            accountDao.updateInitialBalance(accountName, targetAcc.initialBalance + diff)
+            val currentCalcBalance = accountBalances.first().find { it.name == accountName }?.balance ?: return@launch
+            val diff = Math.round((actualBalance - currentCalcBalance) * 100.0) / 100.0
+            if (kotlin.math.abs(diff) < 0.005) return@launch
+            addExpenseReturningId(
+                ExpenseEntity(
+                    amount = diff,
+                    type = TYPE_ADJUST,
+                    merchant = getApplication<Application>().getString(R.string.text_manual_correction),
+                    category = "Adjustment",
+                    timestamp = System.currentTimeMillis(),
+                    originalText = "Balance calibration: RM ${String.format(Locale.US, "%.2f", currentCalcBalance)} -> RM ${String.format(Locale.US, "%.2f", actualBalance)}",
+                    note = "",
+                    accountName = accountName,
+                    recordSource = "MANUAL"
+                )
+            )
             FinoraWidgetProvider.requestUpdate(getApplication())
         }
     }
@@ -1758,6 +1883,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 when (exp.type) {
                     "INCOME" -> if (exp.accountName == acc.name) bal += exp.amount
                     "EXPENSE" -> if (exp.accountName == acc.name) bal -= exp.amount
+                    TYPE_ADJUST -> if (exp.accountName == acc.name) bal += exp.amount
                     "TRANSFER" -> {
                         if (exp.accountName == acc.name) bal -= exp.amount
                         if (exp.targetAccountName == acc.name) bal += exp.amount

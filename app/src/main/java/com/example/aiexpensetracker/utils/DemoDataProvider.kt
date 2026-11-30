@@ -19,13 +19,37 @@ object DemoDataProvider {
         }.timeInMillis
     }
 
-    fun getDemoAccounts(): List<AccountEntity> = listOf(
-        AccountEntity(name = "Maybank MAE", initialBalance = 6420.0),
-        AccountEntity(name = "TNG eWallet", initialBalance = 480.0),
-        AccountEntity(name = "GrabPay", initialBalance = 215.0),
-        AccountEntity(name = "Wise", initialBalance = 1450.0),
-        AccountEntity(name = "Cash", initialBalance = 320.0)
+    /**
+     * Target balances the demo accounts should show *today*. Initial balances are back-solved from the
+     * demo ledger below, so every account lands on a healthy positive number no matter how the sample
+     * transactions are edited (previously TNG eWallet went negative because the opening balance was
+     * smaller than the sample spending).
+     */
+    private val demoTargetBalances = linkedMapOf(
+        "Maybank MAE" to 12480.00,
+        "TNG eWallet" to 386.40,
+        "GrabPay" to 215.00,
+        "Wise" to 1450.00,
+        "Cash" to 320.00
     )
+
+    fun getDemoAccounts(): List<AccountEntity> {
+        val ledger = getDemoExpenses()
+        return demoTargetBalances.entries.mapIndexed { index, (name, target) ->
+            var net = 0.0
+            ledger.forEach { e ->
+                when (e.type) {
+                    "INCOME" -> if (e.accountName == name) net += e.amount
+                    "EXPENSE" -> if (e.accountName == name) net -= e.amount
+                    "TRANSFER" -> {
+                        if (e.accountName == name) net -= e.amount
+                        if (e.targetAccountName == name) net += e.amount
+                    }
+                }
+            }
+            AccountEntity(id = 9200 + index, name = name, initialBalance = Math.round((target - net) * 100.0) / 100.0)
+        }
+    }
 
     fun getDemoSubscriptions(): List<SubscriptionEntity> = listOf(
         SubscriptionEntity(id = 9001, merchant = "Unifi Fiber", amount = 139.00, category = "Home", billingDate = 5, accountName = "Maybank MAE"),

@@ -61,6 +61,7 @@ import com.example.aiexpensetracker.ui.components.FinoraSubScreenTopBar
 import com.example.aiexpensetracker.ui.screens.home.TransactionRow
 import com.example.aiexpensetracker.ui.theme.LocalFinoraColors
 import com.example.aiexpensetracker.utils.CurrencyConverter
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -78,7 +79,7 @@ data class UiChatMessage(
 
 @Composable
 fun ChatBotScreen(
-    dao: ExpenseDao,
+    expensesFlow: Flow<List<ExpenseEntity>>,
     chatDao: ChatDao,
     accountList: List<String> = emptyList(),
     persona: String = "NEUTRAL",
@@ -96,7 +97,7 @@ fun ChatBotScreen(
     val customModel = prefs.getString("custom_model_name", "")?.takeIf { it.isNotBlank() }
 
     val persistedMessages by chatDao.getAllMessages().collectAsState(initial = emptyList())
-    val allExpenses by dao.getAllExpenses().collectAsState(initial = emptyList())
+    val allExpenses by expensesFlow.collectAsState(initial = emptyList())
     val expenseById = remember(allExpenses) { allExpenses.associateBy { it.id } }
 
     var inputText by remember { mutableStateOf("") }
@@ -167,7 +168,7 @@ fun ChatBotScreen(
             }
             chatDao.insert(ChatMessageEntity(text = trimmed, isUser = true))
 
-            val recentList = dao.getAllExpenses().firstOrNull()?.take(8) ?: emptyList()
+            val recentList = expensesFlow.firstOrNull()?.take(8) ?: emptyList()
             val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
             val historyStr = recentList.joinToString("\n") {
                 val amtStr = if (it.currency != "MYR" && it.originalAmount != null) {
@@ -294,7 +295,7 @@ fun ChatBotScreen(
                             } else System.currentTimeMillis()
                         } catch (_: Exception) { System.currentTimeMillis() }
 
-                        val timeFiltered = dao.getExpensesByTimeRange(startTime, endTime)
+                        val timeFiltered = (expensesFlow.firstOrNull() ?: emptyList()).filter { it.timestamp in startTime..endTime }
                         val finalResults = if (keywords.isEmpty()) timeFiltered else {
                             timeFiltered.filter { exp ->
                                 keywords.any { kw ->

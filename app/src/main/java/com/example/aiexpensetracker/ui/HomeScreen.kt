@@ -342,8 +342,8 @@ fun HomeScreen(
             "Monthly Budget: RM ${String.format(Locale.US, "%.0f", monthBudget)}, Month Spent: RM ${String.format(Locale.US, "%.2f", spent)}, Month Income: RM ${String.format(Locale.US, "%.2f", income)}, Remaining Budget: RM ${String.format(Locale.US, "%.2f", (monthBudget - spent).coerceAtLeast(0.0))}, Pending Claims: RM ${String.format(Locale.US, "%.2f", pendingClaimsTotal)}, Top Categories: [$topCats], Accounts: [$accSummary]"
         }
         ChatBotScreen(
-            dao = db.expenseDao(),
-            chatDao = db.chatDao(),
+            expensesFlow = viewModel.ledgerExpenses,
+            chatDao = if (isDemoMode) viewModel.demoChatDao else db.chatDao(),
             accountList = accountList,
             persona = viewModel.getAiPersona(context),
             financialSnapshot = snapshot,

@@ -61,15 +61,18 @@ fun TransactionRow(
     val semantics = LocalFinoraColors.current
     val isIncome = expense.type == "INCOME"
     val isTransfer = expense.type == "TRANSFER"
+    val isAdjust = expense.type == "ADJUST"
 
     val amountColor = when {
         isIncome -> semantics.income
         isTransfer -> semantics.transfer
+        isAdjust -> if (expense.amount >= 0) semantics.income else semantics.expense
         else -> MaterialTheme.colorScheme.onSurface
     }
     val prefix = when {
         isIncome -> "+"
         isTransfer -> ""
+        isAdjust -> if (expense.amount > 0) "+" else "" // negative amounts print their own "-"
         else -> "-"
     }
 

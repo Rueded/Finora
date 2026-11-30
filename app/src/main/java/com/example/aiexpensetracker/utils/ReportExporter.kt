@@ -311,11 +311,12 @@ object ReportExporter {
             val prefix = when (exp.type) {
                 "INCOME" -> "+"
                 "TRANSFER" -> ""
+                "ADJUST" -> if (exp.amount > 0) "+" else ""
                 else -> "-"
             }
             amountRightPaint.color = when (exp.type) {
                 "INCOME" -> Color.parseColor("#1B7A4E")
-                "TRANSFER" -> Color.parseColor("#2A5C82")
+                "TRANSFER", "ADJUST" -> Color.parseColor("#2A5C82")
                 else -> Color.parseColor("#14151A")
             }
             canvas.drawText("$prefix${String.format(Locale.US, "%,.2f", exp.amount)}", margin + contentWidth, y, amountRightPaint)
