@@ -2,12 +2,19 @@
     <string name="app_name">Finora</string>
     <string name="app_title">AI Smart Tracker (RM)</string>
     <string name="stats_title">Statistics</string>
-    <string name="service_running">🟢 Service Running</string>
-    <string name="service_paused">⚪ Service Paused</string>
+    <string name="service_running">Auto-Tracking Active</string>
+    <string name="service_paused">Auto-Tracking Paused</string>
     <string name="tab_transactions">Trans</string>
     <string name="tab_stats">Stats</string>
+    <string name="budget">Budget</string>
+    <string name="add_trans">Add Transaction</string>
+    <string name="manual_input">Manual Input</string>
+    <string name="camera">Camera</string>
+    <string name="gallery">Gallery</string>
+    <string name="general">General</string>
+    <string name="update">Check for Updates</string>
     <string name="search_hint">Search merchant, category, amount...</string>
-    <string name="search_result_hint">🔍 Search Results (All Time)</string>
+    <string name="search_result_hint">Search Results · All Time</string>
     <string name="no_data_month">No transactions this month</string>
     <string name="no_data_search">No matching results</string>
     <string name="total_income">Income</string>
@@ -50,15 +57,17 @@
     <string name="settings_restore">Restore Data (JSON)</string>
     <string name="settings_import">Import Data</string>
     <string name="settings_fix">Fix Auto-Tracking</string>
-    <string name="settings_language">Language / 语言</string>
-    <string name="settings_dark_mode">Dark Mode / 深色模式</string>
-    <string name="persona_toxic">Toxic</string>
-    <string name="persona_gentle">Gentle</string>
-    <string name="persona_neutral">Neutral</string>
-    <string name="stats_ai_title">AI Financial Advisor</string>
+    <string name="settings_language">Language</string>
+    <string name="settings_dark_mode">Dark Mode</string>
+    <string name="settings_feedback">Feedback</string>
+    <string name="settings_premium">Premium</string>
+    <string name="persona_toxic">Direct</string>
+    <string name="persona_gentle">Supportive</string>
+    <string name="persona_neutral">Analyst</string>
+    <string name="stats_ai_title">Finora AI Advisor</string>
     <string name="stats_analyze_btn">Analyze</string>
     <string name="stats_generating">Generating...</string>
-    <string name="stats_hint">Tap refresh to let AI analyze your spending habits this month.</string>
+    <string name="stats_hint">Tap refresh to generate an AI summary of your monthly cashflow and spending habits.</string>
     <string name="toast_success_add">Saved successfully</string>
     <string name="toast_success_edit">Updated successfully</string>
     <string name="toast_export_success">Export successful!</string>
@@ -82,6 +91,7 @@
     <string name="service_paused_desc">Service paused, not tracking.</string>
     <string name="service_btn_pause">Pause</string>
     <string name="service_btn_paused">Paused</string>
+    <string name="service_btn_resume">Resume</string>
     <string name="service_started_toast">AI Tracker service started</string>
     <string name="notif_saved_title">Saved: %s</string>
     <string name="notif_auto_note">Auto-tagged: %s (Tap to edit)</string>
@@ -96,7 +106,7 @@
     <string name="type_trans">Trans</string>
     <string name="text_reserved">Reserved</string>
     <string name="text_daily_summary">Daily Summary</string>
-    <string name="text_upcoming">📅 Upcoming / Reserved</string>
+    <string name="text_upcoming">Upcoming / Reserved</string>
     <string name="text_subscription_fixed">Subscription / Fixed Cost</string>
     <string name="dialog_delete_category">Delete Category</string>
     <string name="dialog_delete_category_msg">Delete \'%1$s\'?</string>
@@ -110,7 +120,7 @@
     <string name="text_system_adjustment">System Adjustment</string>
     <string name="text_manual_correction">Manual Correction</string>
     <string name="text_balance_adjusted">Adj: %1$s -> %2$s</string>
-    <string name="sub_detect_title">🔍 Subscription Detected</string>
+    <string name="sub_detect_title">Subscription Detected</string>
     <string name="sub_detect_msg">Is \'%1$s\' (RM %2$s) a monthly subscription?</string>
     <string name="btn_yes_add">Yes, Add</string>
     <string name="btn_no">No</string>
@@ -120,7 +130,181 @@
     <string name="about_ai_label">with AI-assisted code generation</string>
     <string name="about_ai_value">Powered by Google Gemini</string>
     <string name="about_privacy_title">Data Transparency &amp; Privacy</string>
-    <string name="about_privacy_body">This app prioritizes your privacy. All financial data (transactions, balances, and history) is stored locally on your device using an encrypted database.\n\n1. Notification Processing:\nNotifications are processed locally on-device. Only relevant text content required for transaction analysis is sent to AI.\n\n2. No Cloud Storage:\nNo personal financial data is stored on any server. Uninstalling the app removes all local data unless exported by the user.\n\n3. AI Assistance:\nAI is used solely as a supportive tool for transaction detection and classification. Personalization rules remain stored on-device.</string>
+    <string name="label_add_breakdown">Add Breakdown</string>
+    <string name="hint_item_name">Item Name</string>
+    <string name="btn_add_item">Add Item</string>
+    <string name="label_selected_total">Selected: RM %s</string>
+    <string name="toast_parse_success">Extracted %1$d items, total updated</string>
+    <string name="toast_parse_fail">No pattern found (e.g. Apple - 10)</string>
+    <string name="label_rounding">Rounding (5 sen)</string>
+    <string name="label_add_tax_header">Add Tax (Adds to Total):</string>
+    <string name="text_subtotal">Subtotal: %1$s</string>
+    <string name="cloud_title">Google Drive Cloud</string>
+    <string name="cloud_connect_btn">Connect Google Drive</string>
+    <string name="cloud_connected_msg">Connected (Auto-sync ON)</string>
+    <string name="cloud_backup_short">Backup</string>
+    <string name="cloud_restore_short">Restore</string>
+    <string name="text_tax_plus">+%1$s Tax</string> <string name="btn_attach_receipt">Attach Receipt</string>
+    <string name="hint_note_example">e.g. 3x Milk 15, Bread 5</string>
+    <string name="dialog_title_add_tax">Add Custom Tax</string>
+    <string name="dialog_title_delete_tax">Delete Tax?</string>
+    <string name="dialog_msg_delete_tax">Delete \'%1$s\'?</string>
+    <string name="error_cannot_delete_default">Cannot delete default tax</string>
+    <string name="toast_ai_pay_detected">AI Detected: %1$s</string>
+    <string name="feedback_hint">Tell us what went wrong or how we can improve.</string>
+    <string name="feedback_placeholder">E.g., The app crashed when I clicked...</string>
+    <string name="feedback_attach_image">Attach a Screenshot (Optional)</string>
+    <string name="feedback_image_attached">Screenshot attached</string>
+    <string name="feedback_empty_toast">Please write something</string>
+    <string name="feedback_success_toast">Feedback sent! Thanks!</string>
+    <string name="feedback_send_btn">Send Feedback</string>
+    <string name="settings_ai_config_title">AI Engine &amp; API Key</string>
+    <string name="vip_activated">VIP Activated</string>
+    <string name="vip_free_plan">Free Plan</string>
+    <string name="vip_unlimited">Unlimited AI Usage</string>
+    <string name="vip_limited">5 AI credits per day</string>
+    <string name="settings_custom_api_key">Custom API Key (Optional)</string>
+    <string name="settings_custom_model">Custom Model Name (Optional)</string>
+    <string name="settings_custom_model_hint">e.g. gemini-3.5-flash-lite</string>
+    <string name="settings_ai_leave_blank">Leave blank to use default settings.</string>
+    <string name="btn_save_config">Save Config</string>
+    <string name="toast_ai_config_saved">AI Config Saved!</string>
+    <string name="desc_hide_key">Hide key</string>
+    <string name="desc_show_key">Show key</string>
+    <string name="vip_remaining_quota">Remaining today: %1$d / %2$d</string>
+    <string name="paywall_title">Daily Limit Reached</string>
+    <string name="paywall_message">You have used your 5 free AI requests for today.\n\nPlease try again tomorrow, or go to Settings to input your own API Key for UNLIMITED access!</string>
+    <string name="paywall_btn_settings">Go to Settings</string>
+    <string name="paywall_btn_cancel">Cancel</string>
+
+    <string name="toast_recover_success">Transaction recovered</string>
+    <string name="toast_recover_failed">Could not verify transaction; log kept.</string>
+    <string name="premium_title">Upgrade to VIP</string>
+    <string name="premium_title1">Upgrade to Premium</string>
+    <string name="premium_subtitle">Unlock the full power of AI for your personal finance.</string>
+    <string name="premium_feat_1">Unlimited AI Receipt Scanning</string>
+    <string name="premium_feat_2">Unlimited AI Financial Advisor</string>
+    <string name="premium_feat_3">Smart Auto-Categorization</string>
+    <string name="premium_feat_4">Priority Support &amp; Updates</string>
+
+    <string name="premium_plan_monthly">Monthly</string>
+    <string name="premium_plan_yearly">Yearly</string>
+    <string name="premium_plan_lifetime">Lifetime</string>
+    <string name="premium_best_value">BEST VALUE</string>
+
+    <string name="premium_btn_upgrade">Upgrade Now</string>
+    <string name="premium_btn_redeem">Have a Redeem Code?</string>
+    <string name="premium_duitnow_title">Pay via DuitNow / TNG eWallet</string>
+    <string name="premium_scan_to_pay">Scan to pay %1$s</string>
+    <string name="premium_important_notice">⚠️ IMPORTANT: Enter this exact code in Transfer Reference/Remarks to get VIP automatically:</string>
+    <string name="premium_waiting_payment">Waiting for payment confirmation...</string>
+
+    <string name="premium_btn_renew">Renew %1$s</string>
+    <string name="premium_btn_pay">Pay %1$s</string>
+    <string name="premium_btn_owned">Already Owned</string>
+    <string name="premium_vip">You are a VIP member</string>
+
+    <string name="premium_lifetime_access">Lifetime Access</string>
+    <string name="premium_expires_on">Expires on: %1$s</string>
+
+    <string name="update_checking">Checking for updates...</string>
+    <string name="update_latest">You are on the latest version! 🎉</string>
+    <string name="update_failed">Failed to check update.</string>
+    <string name="update_available">New Update Available!</string>
+    <string name="update_version">Version: %1$s</string>
+    <string name="update_whats_new">What\'s New / 更新日志:</string>
+    <string name="update_now">Update Now</string>
+    <string name="update_later">Maybe Later</string>
+    <string name="update_invalid_link">Invalid Download Link.</string>
+    <string name="update_downloading">Downloading update: %1$d%%</string>
+    <string name="update_download_start">Download started. Check notification bar for progress.</string>
+    <string name="update_download_failed">Download failed. Please try again.</string>
+    <string name="chat_network_error">Finora AI is temporarily unreachable. Please try again in a moment.</string>
+
+    <string name="chat_title">Finora AI</string>
+    <string name="chat_welcome">Ask about your spending, log an expense in plain language, or review your recent ledger anytime.</string>
+    <string name="chat_placeholder">e.g. How much did I spend on food this month...</string>
+    <string name="chat_loading_search">Searching ledger...</string>
+    <string name="chat_loading_details">Preparing breakdown...</string>
+    <string name="chat_loading_summary">Summarizing insights...</string>
+    <string name="chat_add_success">Recorded transaction:</string>
+    <string name="chat_add_fail_amount">Please include an amount so I can log this transaction.</string>
+
+    <string name="predict_title">Smart Suggestion</string>
+    <string name="predict_message">Frequent spend at %1$s?</string>
+    <string name="predict_amount">Typical: RM %1$s</string>
+    <string name="btn_record_it">Record It</string>
+    <string name="btn_no_need">Dismiss</string>
+
+
+    <!-- Notification channel for transaction alerts -->
+    <string name="notif_channel_transaction_name">Transaction Alerts</string>
+
+    <!-- Saved & verified by AI -->
+    <!-- %1$s = amount string e.g. "9.90" -->
+    <string name="notif_saved_verified_title">✅ Saved: RM %1$s</string>
+
+    <!-- Saved but needs review (fallback) -->
+    <string name="notif_saved_unverified_title">📝 Saved: RM %1$s</string>
+
+    <!-- Notification body text -->
+    <!-- %1$s = merchant, %2$s = note -->
+    <string name="notif_body_auto_matched">%1$s · %2$s (Tap to edit)</string>
+    <string name="notif_body_needs_input">%1$s · Tap to add details</string>
+
+    <!-- ========================================== -->
+    <!-- AI Quota Exceeded Notification             -->
+    <!-- ========================================== -->
+    <string name="notif_quota_title">⚠️ Daily AI Limit Reached</string>
+    <string name="notif_quota_desc">A transaction was skipped. Tap to upgrade to VIP or add your own API key.</string>
+
+    <!-- ========================================== -->
+    <!-- Pending Review (Regex Fallback)            -->
+    <!-- ========================================== -->
+    <string name="merchant_pending_review">Pending Review</string>
+    <string name="notif_tap_to_confirm">Tap to confirm details</string>
+    <!-- %1$s = amount string e.g. "9.90" -->
+    <string name="toast_pending_review">⚠️ Needs review: RM %1$s</string>
+    <!-- %1$s = reason e.g. "AI Failed" -->
+    <string name="note_pending_review">⚠️ Pending review (%1$s — local fallback)</string>
+
+    <!-- ========================================== -->
+    <!-- Auto-detected VIP Income                   -->
+    <!-- ========================================== -->
+    <string name="category_business_income">Business Income</string>
+    <string name="note_auto_vip_income">Auto-detected VIP subscription payment</string>
+
+    <!-- ========================================== -->
+    <!-- Transfer Auto-merge                        -->
+    <!-- ========================================== -->
+    <string name="note_auto_merged_transfer">Auto-merged Transfer</string>
+    <string name="note_auto_merged">Auto-merged</string>
+    <!-- %1$s = amount string e.g. "9.90" -->
+    <string name="notif_transfer_title">Transfer RM %1$s</string>
+
+    <string name="toast_copied">Copied: %1$s</string>
+    <string name="toast_payment_success">Payment Success! 🎉</string>
+    <string name="toast_lifetime_activated">Lifetime VIP Activated! 🎉</string>
+    <string name="code_used">Code already used!</string>
+    <string name="premium_redeem_title">Redeem Code</string>
+    <string name="premium_redeem_hint">Enter your code</string>
+    <string name="premium_redeem_confirm">Redeem</string>
+    <string name="premium_redeem_cancel">Cancel</string>
+    <string name="toast_invalid_code">Invalid Code</string>
+    <string name="premium_plan_monthly_sub">/ month</string>
+    <string name="premium_plan_yearly_sub">/ year (Save 25%)</string>
+    <string name="premium_plan_lifetime_sub">One-time payment</string>
+    <string name="premium_badge_best_value">BEST VALUE</string>
+    <string name="premium_sender_name_label">Bank Account Name</string>
+    <string name="premium_sender_name_hint">e.g. CHONG WEI JIAN</string>
+    <string name="premium_enter_name_to_show_qr">Enter your name above\nto reveal QR code</string>
+    <string name="premium_exact_amount_warning">⚠️ DISCLAMER: You MUST transfer the exact amount (e.g. RM 9.90). Any other amount will not trigger automatic activation. Do not use random cents.</string>
+    <string name="premium_name_too_short">Please enter at least 3 characters to show QR code.</string>
+    <string name="premium_support_btn">Didn\'t receive VIP? Contact Support</string>
+    <string name="premium_support_email_subject">VIP Activation Appeal - %1$s</string>
+    <string name="premium_support_email_body">Hello,\n\nI have transferred the payment but my VIP is not activated. \n\nMy Input Name: %1$s\nPlan: %2$s\nTime: %3$s\n\n[PLEASE ATTACH YOUR RECEIPT SCREENSHOT HERE]</string>
+    <string name="premium_sender_name_warning">⚠️ IMPORTANT: Please accurately enter your bank account name (all caps or pinyin same as your bank account name) used for the transfer. The system uses this to automatically activate your VIP.</string>
+    <string name="about_privacy_body">This app prioritizes your privacy. All financial data (transactions, balances, and history) is stored locally on your device using an encrypted database.\n\n1. Notification Processing:\nNotifications are processed locally on-device. Only relevant text content required for transaction analysis is sent to AI.\n\n2. User-Controlled Storage:\nNo personal financial data is stored on our servers. Data resides locally on your device or securely in your personal Google Drive. We have no access to your data.\n\n3. AI Assistance:\nAI is used solely as a supportive tool for transaction detection and classification. Personalization rules remain stored on-device.</string>
     <string name="about_desc">Design &amp; Integration by\n白开水 (Bai Kai Shui)\n\nAI-Assisted Code Generation\nPowered by Google Gemini\n\nData Transparency &amp; Privacy\nThis app prioritizes your privacy. All financial data is stored locally. No cloud servers.</string>
 
     <!-- 🟢 Monitored Apps whitelist screen -->

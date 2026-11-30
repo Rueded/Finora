@@ -1,56 +1,66 @@
 package com.example.aiexpensetracker.utils
 
 import android.util.Base64
+import java.security.MessageDigest
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
-import java.security.MessageDigest
 
 object EncryptionHelper {
-    // 🔴 这是一个硬编码的密钥。
-    // 在商业级应用中，你应该让用户输入密码生成密钥，或者使用 Android KeyStore。
-    // 但对于个人项目，这样做已经能防止普通人偷看你的数据了。
     private const val SECRET_KEY = "MySuperSecretKey_ChangeThis123"
-
     private const val ALGORITHM = "AES/CBC/PKCS5Padding"
+    private const val V2_PREFIX = "v2:"
 
-    // 生成 32 字节的 Key (AES-256)
     private fun getKey(): SecretKeySpec {
         val sha = MessageDigest.getInstance("SHA-256")
         val key = sha.digest(SECRET_KEY.toByteArray(Charsets.UTF_8))
         return SecretKeySpec(key, "AES")
     }
 
-    // 生成 16 字节的 IV (为了简单，这里用固定 IV，商业级应用应使用随机 IV 并拼接到密文前)
-    private fun getIv(): IvParameterSpec {
-        val iv = ByteArray(16) // 默认全是 0
-        return IvParameterSpec(iv)
-    }
+    private fun legacyZeroIv(): IvParameterSpec = IvParameterSpec(ByteArray(16))
 
-    // 🔒 加密： String (JSON) -> String (Base64乱码)
+    /**
+     * Encrypts using a fresh random 16-byte IV per payload (`v2:<iv_b64>:<cipher_b64>`).
+     */
     fun encrypt(data: String): String {
-        try {
+        return try {
+            val ivBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
             val cipher = Cipher.getInstance(ALGORITHM)
-            cipher.init(Cipher.ENCRYPT_MODE, getKey(), getIv())
+            cipher.init(Cipher.ENCRYPT_MODE, getKey(), IvParameterSpec(ivBytes))
             val encryptedBytes = cipher.doFinal(data.toByteArray(Charsets.UTF_8))
-            return Base64.encodeToString(encryptedBytes, Base64.NO_WRAP)
+            val ivB64 = Base64.encodeToString(ivBytes, Base64.NO_WRAP)
+            val cipherB64 = Base64.encodeToString(encryptedBytes, Base64.NO_WRAP)
+            "$V2_PREFIX$ivB64:$cipherB64"
         } catch (e: Exception) {
             e.printStackTrace()
-            return ""
+            ""
         }
     }
 
-    // 🔓 解密： String (Base64乱码) -> String (JSON)
+    /**
+     * Decrypts both `v2:` random-IV payloads and legacy fixed-IV payloads seamlessly.
+     */
     fun decrypt(encryptedData: String): String {
-        try {
-            val cipher = Cipher.getInstance(ALGORITHM)
-            cipher.init(Cipher.DECRYPT_MODE, getKey(), getIv())
-            val decodedBytes = Base64.decode(encryptedData, Base64.NO_WRAP)
-            val originalBytes = cipher.doFinal(decodedBytes)
-            return String(originalBytes, Charsets.UTF_8)
+        return try {
+            if (encryptedData.startsWith(V2_PREFIX)) {
+                val payload = encryptedData.removePrefix(V2_PREFIX)
+                val parts = payload.split(":", limit = 2)
+                if (parts.size != 2) return ""
+                val ivBytes = Base64.decode(parts[0], Base64.NO_WRAP)
+                val cipherBytes = Base64.decode(parts[1], Base64.NO_WRAP)
+                val cipher = Cipher.getInstance(ALGORITHM)
+                cipher.init(Cipher.DECRYPT_MODE, getKey(), IvParameterSpec(ivBytes))
+                String(cipher.doFinal(cipherBytes), Charsets.UTF_8)
+            } else {
+                val cipher = Cipher.getInstance(ALGORITHM)
+                cipher.init(Cipher.DECRYPT_MODE, getKey(), legacyZeroIv())
+                val decodedBytes = Base64.decode(encryptedData, Base64.NO_WRAP)
+                String(cipher.doFinal(decodedBytes), Charsets.UTF_8)
+            }
         } catch (e: Exception) {
             e.printStackTrace()
-            return "" // 解密失败 (可能密钥不对，或文件损坏)
+            ""
         }
     }
 }

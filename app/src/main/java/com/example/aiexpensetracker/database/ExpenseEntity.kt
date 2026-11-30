@@ -7,12 +7,23 @@ import androidx.room.PrimaryKey
 data class ExpenseEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val amount: Double,
-    val type: String,      // EXPENSE / INCOME / TRANSFER (🟢 新增类型)
+    val type: String, // EXPENSE, INCOME, TRANSFER
     val merchant: String,
     val category: String,
     val timestamp: Long,
-    val originalText: String,
-    val note: String = "",
-    val accountName: String = "Cash",       // 🟢 支出账户 / 转出账户 (From)
-    val targetAccountName: String? = null   // 🟢 转入账户 (To, 仅 Transfer 用)
+    val originalText: String, // OCR 识别原文
+    val note: String,
+    val accountName: String,
+    val targetAccountName: String? = null,
+
+    // 🟢 新增 P0 字段：存储图片在手机内部的路径
+    val imagePath: String? = null,
+
+    // Multi-currency & Claimable/Reimbursable tracking (v11)
+    val currency: String = "MYR",
+    val originalAmount: Double? = null,
+    val claimStatus: Int = 0, // 0 = Normal, 1 = Pending Claim, 2 = Settled
+
+    // Attribution source (v12): REGEX, AI, OCR, CHAT, WIDGET, SUBSCRIPTION, PREDICTION, MANUAL, IMPORT
+    val recordSource: String = "MANUAL"
 )

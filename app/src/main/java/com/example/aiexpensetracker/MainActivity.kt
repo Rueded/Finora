@@ -1,12 +1,15 @@
 package com.example.aiexpensetracker
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -15,43 +18,73 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.ViewModelProvider
+import com.example.aiexpensetracker.service.NotificationListener
 import com.example.aiexpensetracker.ui.HomeScreen
 import com.example.aiexpensetracker.ui.theme.AiExpenseTrackerTheme
 import com.example.aiexpensetracker.viewmodel.HomeViewModel
+import com.example.aiexpensetracker.widget.FinoraWidgetProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import java.util.concurrent.Executor
 
 class MainActivity : AppCompatActivity() {
+
+    // 🟢 把 viewModel 提出来，让全类都能访问
+    private lateinit var viewModel: HomeViewModel
+
+    private fun pokeNotificationService() {
+        val context = this
+        val isEnabled = NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+
+        if (isEnabled) {
+            val componentName = ComponentName(context, NotificationListener::class.java)
+            val pm = context.packageManager
+
+            try {
+                pm.setComponentEnabledSetting(componentName, PackageManager.COMPONENT_ENABLED_STATE_DISABLED, PackageManager.DONT_KILL_APP)
+                pm.setComponentEnabledSetting(componentName, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP)
+                Log.d("MainActivity", "NotificationListener Rebound Triggered")
+            } catch (e: Exception) {
+                Log.e("MainActivity", "Failed to poke service: ${e.message}")
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val viewModel = ViewModelProvider(this)[HomeViewModel::class.java]
+        viewModel = ViewModelProvider(this)[HomeViewModel::class.java]
+        viewModel.checkGoogleLogin(this)
 
-        // 检查是否是从通知栏点进来的
-        val expenseIdFromNotif = intent.getIntExtra("EDIT_EXPENSE_ID", -1)
-        if (expenseIdFromNotif != -1) {
-            viewModel.triggerEditFromNotification(expenseIdFromNotif)
-        }
+        handleActionIntent(intent)
+        handleSharedIntent(intent)
 
         val prefs = getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
-        val savedDarkMode = prefs.getBoolean("dark_mode", false)
+        val savedDarkMode = prefs.getBoolean("dark_mode", true)
 
         setContent {
             var darkTheme by remember { mutableStateOf(savedDarkMode) }
@@ -63,7 +96,6 @@ class MainActivity : AppCompatActivity() {
             AiExpenseTrackerTheme(darkTheme = darkTheme) {
                 val context = LocalContext.current
 
-                // 🟢 1. 准备权限请求器 (用于发送通知)
                 val notificationPermissionLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestPermission(),
                     onResult = { isGranted ->
@@ -73,31 +105,27 @@ class MainActivity : AppCompatActivity() {
                     }
                 )
 
-                // 🟢 2. 一启动 APP，就立刻检查并申请“发送通知”权限 (针对 Android 13+)
                 LaunchedEffect(Unit) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        val hasPostPermission = ContextCompat.checkSelfPermission(
-                            context,
-                            Manifest.permission.POST_NOTIFICATIONS
-                        ) == PackageManager.PERMISSION_GRANTED
-
-                        if (!hasPostPermission) {
-                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }
+                        val hasPostPermission = ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                        if (!hasPostPermission) notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
                 }
 
-                // 监听“读取通知”权限状态
                 var hasListenerPermission by remember { mutableStateOf(isNotificationServiceEnabled()) }
                 var isUnlocked by remember { mutableStateOf(false) }
 
-                LifecycleEffect(onResume = { hasListenerPermission = isNotificationServiceEnabled() })
+                LifecycleEffect(onResume = {
+                    hasListenerPermission = isNotificationServiceEnabled()
+                    pokeNotificationService()
+                })
 
                 val canAuth = remember { checkBiometricSupport() }
-                val showHomeScreen = isUnlocked || !canAuth || expenseIdFromNotif != -1
+                val appLockEnabled = prefs.getBoolean("app_lock_enabled", true)
+                val showHomeScreen = isUnlocked || !canAuth || !appLockEnabled
+                val accounts by viewModel.accounts.collectAsState(initial = emptyList())
 
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    // 只有当获得了读取权限，才显示主页或锁屏；否则显示索要读取权限的页面
                     if (!hasListenerPermission) {
                         PermissionScreen()
                     } else {
@@ -106,6 +134,7 @@ class MainActivity : AppCompatActivity() {
                                 viewModel = viewModel,
                                 isDarkTheme = darkTheme,
                                 onToggleTheme = toggleTheme,
+                                accountList = accounts.map { it.name },
                                 onLanguageChange = { langCode ->
                                     val appLocale = LocaleListCompat.forLanguageTags(langCode)
                                     AppCompatDelegate.setApplicationLocales(appLocale)
@@ -120,10 +149,49 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // 🟢 2. 处理 App 已经在后台运行时收到的通知点击、小组件快捷入口和分享图片
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleActionIntent(intent)
+        handleSharedIntent(intent)
+    }
+
+    private fun handleActionIntent(intent: Intent?) {
+        if (intent == null) return
+        val expenseIdFromNotif = intent.getIntExtra("EDIT_EXPENSE_ID", -1)
+        if (expenseIdFromNotif != -1) {
+            viewModel.triggerEditFromNotification(expenseIdFromNotif)
+        }
+        val widgetAction = intent.getStringExtra(FinoraWidgetProvider.EXTRA_WIDGET_ACTION)
+        if (!widgetAction.isNullOrBlank()) {
+            viewModel.triggerWidgetAction(widgetAction)
+            intent.removeExtra(FinoraWidgetProvider.EXTRA_WIDGET_ACTION)
+        }
+    }
+
+    // 🟢 3. 解析图片的专用方法
+    private fun handleSharedIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND && intent.type?.startsWith("image/") == true) {
+
+            val imageUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            }
+
+            if (imageUri != null) {
+                // 拿到图片后，立刻唤醒 ViewModel 里的 AI 开始分析！
+                viewModel.scanReceipt(this, imageUri) {
+                    // 分析完成后，HomeScreen 会监听到 scannedReceipt 变化并自动弹窗
+                }
+            }
+        }
+    }
+
     private fun isNotificationServiceEnabled(): Boolean {
-        val pkgName = packageName
-        val flat = Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
-        return flat != null && flat.contains(pkgName)
+        return NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
     }
 
     private fun checkBiometricSupport(): Boolean {
@@ -166,26 +234,103 @@ fun LifecycleEffect(onResume: () -> Unit) {
 @Composable
 fun LockScreen(onAuthenticate: () -> Unit) {
     LaunchedEffect(Unit) { onAuthenticate() }
-    Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(modifier = Modifier.size(100.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape), contentAlignment = Alignment.Center) { Icon(imageVector = Icons.Default.Lock, contentDescription = "Locked", modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary) }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Surface(
+            modifier = Modifier.size(80.dp),
+            shape = RoundedCornerShape(22.dp),
+            color = Color(0xFF09090B),
+            border = BorderStroke(1.dp, Color(0x55D4B475))
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_finora_emblem),
+                    contentDescription = "Finora",
+                    modifier = Modifier.size(42.dp)
+                )
+            }
+        }
         Spacer(modifier = Modifier.height(24.dp))
-        Text(text = "App Locked", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+        Text(
+            text = "Finora",
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "Locked",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         Spacer(modifier = Modifier.height(32.dp))
-        Button(onClick = onAuthenticate, contentPadding = PaddingValues(horizontal = 32.dp, vertical = 12.dp)) { Text("Unlock") }
+        Button(
+            onClick = onAuthenticate,
+            shape = RoundedCornerShape(14.dp),
+            contentPadding = PaddingValues(horizontal = 36.dp, vertical = 14.dp)
+        ) {
+            Text("Unlock", style = MaterialTheme.typography.titleMedium)
+        }
     }
 }
 
-// 🟢 这里的权限请求是指“读取通知”的权限 (Notification Listener)
 @Composable
 fun PermissionScreen() {
     val context = LocalContext.current
-    Column(modifier = Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(imageVector = Icons.Default.Info, contentDescription = null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.primary)
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(text = "Permission Required", style = MaterialTheme.typography.headlineMedium)
-        Spacer(modifier = Modifier.height(16.dp))
-        Text(text = "To track expenses automatically,\nplease enable Notification Access.", textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(28.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Surface(
+            modifier = Modifier.size(72.dp),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Outlined.NotificationsActive,
+                    contentDescription = null,
+                    modifier = Modifier.size(32.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(22.dp))
+        Text(
+            text = "Notification Access",
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = "Enable Notification Access so Finora can read payment notifications locally and log transactions automatically.",
+            textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         Spacer(modifier = Modifier.height(32.dp))
-        Button(onClick = { try { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) } catch (e: Exception) {} }, modifier = Modifier.fillMaxWidth()) { Text("Go to Settings") }
+        Button(
+            onClick = {
+                try {
+                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                } catch (_: Exception) {}
+            },
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().height(50.dp)
+        ) {
+            Text("Enable Notification Access", style = MaterialTheme.typography.titleMedium)
+        }
     }
 }

@@ -24,4 +24,7 @@ interface AccountDao {
     // 🟢 新增：检查账户是否存在
     @Query("SELECT COUNT(*) FROM accounts WHERE name = :name")
     suspend fun exists(name: String): Int
+
+    @Query("UPDATE accounts SET initialBalance = :initialBalance WHERE name = :name")
+    suspend fun updateInitialBalance(name: String, initialBalance: Double)
 }

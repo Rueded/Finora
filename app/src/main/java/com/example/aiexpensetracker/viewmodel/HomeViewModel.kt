@@ -17,10 +17,16 @@ import com.example.aiexpensetracker.database.ExpenseEntity
 // 🟢 1. 必须导入这个，否则 'IgnoredEntity' 报红
 import com.example.aiexpensetracker.database.IgnoredEntity
 import com.example.aiexpensetracker.database.MerchantLearningEntity
+import com.example.aiexpensetracker.database.PendingNotificationEntity
 import com.example.aiexpensetracker.database.SubscriptionEntity
 import com.example.aiexpensetracker.network.AiProcessor
+import com.example.aiexpensetracker.service.NotificationParserEngine
+import com.example.aiexpensetracker.widget.FinoraWidgetProvider
+import com.example.aiexpensetracker.utils.CurrencyConverter
+import com.example.aiexpensetracker.utils.DemoDataProvider
 import com.example.aiexpensetracker.utils.EncryptionHelper
 import com.example.aiexpensetracker.utils.ImageUtils
+import com.example.aiexpensetracker.utils.ReportExporter
 import com.example.aiexpensetracker.utils.ZipUtils
 import com.example.aiexpensetracker.utils.VipUtils
 import com.example.aiexpensetracker.network.ReceiptAnalysis
@@ -43,14 +49,18 @@ import com.google.api.services.drive.DriveScopes
 import com.example.aiexpensetracker.network.DriveServiceHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
@@ -66,6 +76,8 @@ import java.util.Locale
 import java.util.Collections
 
 data class CategoryStat(val category: String, val totalAmount: Double, val percentage: Float)
+data class MerchantStat(val merchant: String, val totalAmount: Double, val count: Int)
+data class DailySpend(val day: Int, val totalAmount: Double)
 data class AccountBalance(val name: String, val balance: Double)
 data class SubscriptionSuggestion(
     val expense: ExpenseEntity,
@@ -99,13 +111,47 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val subscriptionDao = database.subscriptionDao()
     private val ignoredDao = database.ignoredDao()
     private val analysisDao = database.analysisReportDao()
+    private val pendingDao = database.pendingNotificationDao()
 
-    private val _rawExpenses = expenseDao.getAllExpenses()
-    private val _accounts = accountDao.getAllAccounts()
+    private val _isDemoMode = MutableStateFlow(
+        application.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
+            .getBoolean("demo_mode_enabled", false)
+    )
+    val isDemoMode = _isDemoMode.asStateFlow()
+
+    private val _demoExpenses = MutableStateFlow<List<ExpenseEntity>?>(
+        if (_isDemoMode.value) DemoDataProvider.getDemoExpenses() else null
+    )
+
+    fun setDemoMode(enabled: Boolean) {
+        getApplication<Application>().getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
+            .edit().putBoolean("demo_mode_enabled", enabled).apply()
+        _demoExpenses.value = if (enabled) DemoDataProvider.getDemoExpenses() else null
+        _isDemoMode.value = enabled
+        refreshBudgets()
+        FinoraWidgetProvider.requestUpdate(getApplication())
+    }
+
+    private val realExpensesFlow = expenseDao.getAllExpenses()
+    private val realAccountsFlow = accountDao.getAllAccounts()
+    private val realSubscriptionsFlow = subscriptionDao.getAllSubscriptions()
+    private val realPendingFlow = pendingDao.getAllPending()
+
+    private val _rawExpenses = combine(realExpensesFlow, _isDemoMode, _demoExpenses) { real, demo, demoList ->
+        if (demo) demoList ?: DemoDataProvider.getDemoExpenses() else real
+    }
+    private val _accounts = combine(realAccountsFlow, _isDemoMode) { real, demo ->
+        if (demo) DemoDataProvider.getDemoAccounts() else real
+    }
     val accounts = _accounts
-    val subscriptions = subscriptionDao.getAllSubscriptions()
+    val subscriptions = combine(realSubscriptionsFlow, _isDemoMode) { real, demo ->
+        if (demo) DemoDataProvider.getDemoSubscriptions() else real
+    }
     val ignoredLogs = ignoredDao.getRecentLogs()
     val allLearnedHabits = learningDao.getAllLearnings()
+    val pendingNotifications = combine(realPendingFlow, _isDemoMode) { real, demo ->
+        if (demo) DemoDataProvider.getDemoPending() else real
+    }
 
     private val _currentMonth = MutableStateFlow(System.currentTimeMillis())
     val currentMonth: StateFlow<Long> = _currentMonth
@@ -119,19 +165,41 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val _editRequest = MutableStateFlow<Int?>(null)
     val editRequest = _editRequest.asStateFlow()
 
+    private val _widgetAction = MutableStateFlow<String?>(null)
+    val widgetAction = _widgetAction.asStateFlow()
+
+    fun triggerWidgetAction(action: String) { _widgetAction.value = action }
+    fun clearWidgetAction() { _widgetAction.value = null }
+
+    private val backupMutex = Mutex()
+    private var autoBackupJob: Job? = null
+    private val checkedSubExpenseIds = mutableSetOf<Int>()
+
+    private val _currencyRates = MutableStateFlow(CurrencyConverter.getCachedRates(application))
+    val currencyRates = _currencyRates.asStateFlow()
+
+    val pendingClaimsCount = _rawExpenses.map { list -> list.count { it.claimStatus == 1 } }
+    val pendingClaimsTotal = _rawExpenses.map { list -> list.filter { it.claimStatus == 1 }.sumOf { it.amount } }
+
     private val _monthlyBudget = MutableStateFlow(0.0)
     val monthlyBudget = _monthlyBudget.asStateFlow()
 
     private val _categoryBudgets = MutableStateFlow<Map<String, Double>>(emptyMap())
     val categoryBudgets = _categoryBudgets.asStateFlow()
 
-    // 🟢 1. 新增：用于在流水页面按分类筛选的变量
+    // 🟢 1. 新增：用于在流水页面按分类或账户筛选的变量
     private val _categoryFilter = MutableStateFlow<String?>(null)
     val categoryFilter = _categoryFilter.asStateFlow()
 
-    // 设置过滤的分类
+    private val _accountFilter = MutableStateFlow<String?>(null)
+    val accountFilter = _accountFilter.asStateFlow()
+
     fun setCategoryFilter(category: String?) {
         _categoryFilter.value = category
+    }
+
+    fun setAccountFilter(account: String?) {
+        _accountFilter.value = account
     }
 
     private val _subscriptionSuggestions = MutableStateFlow<List<SubscriptionSuggestion>>(emptyList())
@@ -255,10 +323,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 viewModelScope.launch(Dispatchers.IO) {
                     try {
                         val bitmap = uriToBitmap(context, uri)
-                        val scaledBitmap = scaleBitmapDown(bitmap, 1024)
+                        val scaledBitmap = scaleBitmapDown(bitmap, 896)
 
                         withContext(Dispatchers.Main) {
-                            Toast.makeText(context, "AI is reading details... 🧾", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(
+                                context,
+                                if (Locale.getDefault().language == "zh") "正在极速识别小票..." else "Scanning receipt...",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
 
                         // 🟢 呼叫 AI，传入自定义 Key 和 Model
@@ -291,41 +363,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun calculateMonthlyTrend() {
         viewModelScope.launch(Dispatchers.IO) {
-            // 🔴 错误原因：Flow 没有 .value
-            // 🟢 修正：使用 .first() 获取当前最新的列表数据
             val allExpenses = _rawExpenses.first()
-
-            val calendar = Calendar.getInstance()
-            val resultMap = linkedMapOf<String, Float>() // LinkedHashMap 保持顺序
-
-            // 初始化最近 6 个月 (key = "MMM", value = 0f)
-            for (i in 5 downTo 0) {
-                val tempCal = Calendar.getInstance()
-                tempCal.add(Calendar.MONTH, -i)
-                val monthName = SimpleDateFormat("MMM", Locale.getDefault()).format(tempCal.time)
-                resultMap[monthName] = 0f
-            }
-
-            // 遍历账单
-            val sdf = SimpleDateFormat("MMM", Locale.getDefault())
-
-            // 现在 allExpenses 被正确识别为 List<ExpenseEntity>，下面的报错也会消失
-            allExpenses.forEach { expense ->
-                if (expense.type == "EXPENSE") {
-                    val expenseMonth = sdf.format(Date(expense.timestamp))
-
-                    if (resultMap.containsKey(expenseMonth)) {
-                        resultMap[expenseMonth] = resultMap[expenseMonth]!! + expense.amount.toFloat()
-                    }
-                }
-            }
-
-            // 转换成 List 并更新 StateFlow
-            val trendList = resultMap.map { entry ->
-                MonthlyTrend(entry.key, entry.value)
-            }
-
-            _monthlyTrend.value = trendList
+            _monthlyTrend.value = computeMonthlyTrend(allExpenses, System.currentTimeMillis())
         }
     }
 
@@ -489,10 +528,18 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // 🟢 1. 云端备份 (ZIP 版：包含图片 + 加密数据)
+    private fun scheduleAutoBackup() {
+        if (driveServiceHelper == null || _isDemoMode.value) return
+        autoBackupJob?.cancel()
+        autoBackupJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(1500L)
+            performCloudBackup(getApplication(), showToast = false)
+        }
+    }
+
+    // 🟢 1. 云端备份 (ZIP 版：包含图片 + 加密数据，Mutex 防并发写损坏)
     fun performCloudBackup(context: Context, showToast: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
-            // 1. 检查连接
             if (driveServiceHelper == null) {
                 if (showToast) {
                     withContext(Dispatchers.Main) {
@@ -502,57 +549,41 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            try {
-                // 2. 准备数据
-                val plainJson = generateBackupJsonString(context)
+            backupMutex.withLock {
+                try {
+                    val plainJson = generateBackupJsonString(context)
+                    val encryptedJson = EncryptionHelper.encrypt(plainJson)
+                    val allExpenses = realExpensesFlow.first()
+                    val imagePaths = allExpenses.mapNotNull { it.imagePath }
+                    val zipFile = java.io.File(context.cacheDir, "temp_backup.zip")
 
-                // 🔒 加密 JSON 内容 (保护隐私)
-                val encryptedJson = EncryptionHelper.encrypt(plainJson)
+                    ZipUtils.zipData(context, encryptedJson, imagePaths, zipFile)
+                    val uploadedFileId = driveServiceHelper?.uploadZipFile(zipFile)
+                    if (zipFile.exists()) zipFile.delete()
 
-                // 3. 收集所有图片路径 (只取非空的)
-                val allExpenses = _rawExpenses.first()
-                val imagePaths = allExpenses.mapNotNull { it.imagePath }
+                    if (uploadedFileId == null) {
+                        withContext(Dispatchers.Main) {
+                            val reason = driveServiceHelper?.lastError ?: "Unknown"
+                            Log.e("Drive", "ZIP Backup FAILED: $reason")
+                            if (showToast) {
+                                Toast.makeText(context, context.getString(R.string.backup_upload_failed, reason), Toast.LENGTH_LONG).show()
+                            }
+                        }
+                        return@withLock
+                    }
 
-                // 4. 创建临时 ZIP 文件
-                val zipFile = java.io.File(context.cacheDir, "temp_backup.zip")
-
-                // 📦 打包！(使用 ZipUtils)
-                // 注意：这里我们把加密后的 JSON 塞进去
-                ZipUtils.zipData(context, encryptedJson, imagePaths, zipFile)
-
-                // 5. 上传 ZIP 到 Drive
-                // 🟢 修复核心 bug：之前这里完全没检查返回值，哪怕上传失败(返回null)，
-                // 下面也会无条件显示"Backup Success"，跟"Restore"那边"搜不到文件"的报错对不上。
-                val uploadedFileId = driveServiceHelper?.uploadZipFile(zipFile)
-
-                // 6. 清理临时文件
-                if (zipFile.exists()) zipFile.delete()
-
-                if (uploadedFileId == null) {
-                    // 真的失败了，把 DriveServiceHelper 记下来的具体原因显示出来，不再假装成功
                     withContext(Dispatchers.Main) {
-                        val reason = driveServiceHelper?.lastError ?: "Unknown"
-                        Log.e("Drive", "ZIP Backup FAILED: $reason")
+                        Log.d("Drive", "ZIP Backup success")
                         if (showToast) {
-                            Toast.makeText(context, context.getString(R.string.backup_upload_failed, reason), Toast.LENGTH_LONG).show()
+                            Toast.makeText(context, "Cloud Backup Success", Toast.LENGTH_SHORT).show()
                         }
                     }
-                    return@launch
-                }
-
-                // 7. 成功提示
-                withContext(Dispatchers.Main) {
-                    Log.d("Drive", "ZIP Backup success")
-                    if (showToast) {
-                        Toast.makeText(context, "☁️ Cloud Backup (w/ Images) Success!", Toast.LENGTH_SHORT).show()
-                    }
-                }
-
-            } catch (e: Exception) {
-                e.printStackTrace()
-                withContext(Dispatchers.Main) {
-                    if (showToast) {
-                        Toast.makeText(context, "Backup Failed: ${e.message}", Toast.LENGTH_LONG).show()
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    withContext(Dispatchers.Main) {
+                        if (showToast) {
+                            Toast.makeText(context, "Backup Failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        }
                     }
                 }
             }
@@ -649,10 +680,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     // 🟢 核心逻辑 1：从数据库读取数据 -> 生成 JSON 字符串
     private suspend fun generateBackupJsonString(context: Context): String {
-        val expenses = _rawExpenses.first()
+        val expenses = realExpensesFlow.first()
         val learnings = learningDao.getAllLearnings().first()
-        val accounts = _accounts.first()
-        val subscriptions = subscriptionDao.getAllSubscriptions().first()
+        val accounts = realAccountsFlow.first()
+        val subscriptions = realSubscriptionsFlow.first()
         val prefs = context.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
 
         val root = JSONObject()
@@ -671,6 +702,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             o.put("accountName", it.accountName)
             o.put("targetAccountName", it.targetAccountName)
             o.put("imagePath", it.imagePath) // 保存图片路径
+            o.put("currency", it.currency)
+            if (it.originalAmount != null) o.put("originalAmount", it.originalAmount)
+            o.put("claimStatus", it.claimStatus)
+            o.put("recordSource", it.recordSource)
             expArray.put(o)
         }
         root.put("expenses", expArray)
@@ -718,9 +753,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         // 基础预算
         prefObj.put("monthly_budget", prefs.getFloat("monthly_budget", 0f).toDouble())
 
-        // 自定义分类
-        val customCats = prefs.getStringSet("custom_cat_expense", emptySet()) ?: emptySet()
-        prefObj.put("custom_cat_expense", JSONArray(customCats))
+        // 自定义分类与设置
+        listOf("custom_cat_expense", "custom_cat_income", "deleted_default_exp", "deleted_default_inc").forEach { key ->
+            val setVal = prefs.getStringSet(key, emptySet()) ?: emptySet()
+            prefObj.put(key, JSONArray(setVal))
+        }
+        prefObj.put("app_lock_enabled", prefs.getBoolean("app_lock_enabled", true))
 
         // 🔴 关键：VIP 状态同步
         prefObj.put("is_lifetime_vip", prefs.getBoolean("is_lifetime_vip", false))
@@ -772,11 +810,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             while (keys.hasNext()) {
                 val k = keys.next()
                 when {
-                    k == "custom_cat_expense" -> {
+                    k in listOf("custom_cat_expense", "custom_cat_income", "deleted_default_exp", "deleted_default_inc") -> {
                         val arr = prefObj.getJSONArray(k)
                         val set = mutableSetOf<String>()
                         for (i in 0 until arr.length()) set.add(arr.getString(i))
                         editor.putStringSet(k, set)
+                    }
+                    k == "app_lock_enabled" -> {
+                        editor.putBoolean(k, prefObj.optBoolean(k, true))
                     }
                     k == "monthly_budget" || k.startsWith("budget_cat_") -> {
                         editor.putFloat(k, prefObj.optDouble(k, 0.0).toFloat())
@@ -801,7 +842,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         // 3. 恢复账目 (含图片路径修正 & 去重)
         if (root.has("expenses")) {
             val arr = root.getJSONArray("expenses")
-            val currentExpenses = _rawExpenses.first()
+            val currentExpenses = realExpensesFlow.first()
             val existingSignatures = currentExpenses.map { "${it.timestamp}_${it.amount}_${it.merchant}" }.toHashSet()
 
             for (i in 0 until arr.length()) {
@@ -822,6 +863,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                         imgPath = java.io.File(context.filesDir, fileName).absolutePath
                     }
 
+                    val origAmt = if (o.has("originalAmount") && !o.isNull("originalAmount")) o.optDouble("originalAmount") else null
                     expenseDao.insert(ExpenseEntity(
                         amount = amt,
                         type = o.getString("type"),
@@ -832,7 +874,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                         note = o.optString("note", ""),
                         accountName = acc,
                         targetAccountName = if (o.has("targetAccountName") && !o.isNull("targetAccountName")) o.getString("targetAccountName") else null,
-                        imagePath = imgPath
+                        imagePath = imgPath,
+                        currency = o.optString("currency", "MYR").ifBlank { "MYR" },
+                        originalAmount = origAmt,
+                        claimStatus = o.optInt("claimStatus", 0),
+                        recordSource = o.optString("recordSource", "IMPORT").ifBlank { "IMPORT" }
                     ))
                     existingSignatures.add(signature)
                 }
@@ -883,17 +929,24 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        refreshBudgets()
+        calculateMonthlyTrend()
+        FinoraWidgetProvider.requestUpdate(context)
     }
 
     init {
         // 🟢 2. 新增：App 启动时，让云糯分析并预测哥哥的消费习惯
         generateSmartPrediction()
 
-        // 1. 初始化默认账户 (保持不变)
+        // 1. 初始化默认账户 + 刷新汇率 + 清理 30 天前的忽略日志
         viewModelScope.launch(Dispatchers.IO) {
             if (accountDao.getCount() == 0) {
                 accountDao.insert(AccountEntity(name = "Cash", initialBalance = 0.0))
             }
+            _currencyRates.value = CurrencyConverter.refreshRatesIfStale(getApplication())
+            val thirtyDaysAgo = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000L
+            ignoredDao.deleteOlderThan(thirtyDaysAgo)
+            ignoredDao.trimToLatest(150)
         }
 
         // 2. 刷新预算 (保持不变)
@@ -931,8 +984,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             val thirtyDaysAgo = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000L
             val recentExpenses = allExpenses.filter { it.type == "EXPENSE" && it.timestamp >= thirtyDaysAgo }
 
-            // 4. 寻找在当前时间段发生最频繁的交易 (商户 + 金额)
-            val prediction = recentExpenses.filter { exp ->
+            // 4. 寻找在当前时间段发生最频繁的真实交易 (排除 Unknown 和系统修正)
+            val slotExpenses = recentExpenses.filter { exp ->
+                val cleanM = exp.merchant.trim()
+                if (cleanM.equals("Unknown", true) || cleanM.equals("System Adjustment", true)) return@filter false
                 val expHour = Calendar.getInstance().apply { timeInMillis = exp.timestamp }.get(Calendar.HOUR_OF_DAY)
                 when {
                     isMorning -> expHour in 5..10
@@ -941,23 +996,32 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     isEvening -> expHour in 18..23
                     else -> false
                 }
-            }.groupBy { "${it.merchant}_${it.amount}" } // 按照 商户+金额 分组
-                .maxByOrNull { it.value.size } // 找出出现次数最多的一组
-                ?.value?.firstOrNull()
+            }
 
-            // 5. 如果这个习惯在过去 30 天出现超过 3 次，云糯就大胆预测！
-            val frequency = recentExpenses.count { it.merchant == prediction?.merchant && it.amount == prediction?.amount }
+            val topGroup = slotExpenses
+                .groupBy { "${it.merchant}_${it.amount}" }
+                .maxByOrNull { it.value.size }
+
+            val prediction = topGroup?.value?.firstOrNull()
+            val frequency = topGroup?.value?.size ?: 0
 
             // 检查今天是否已经记过这笔账了（防止重复推荐）
             val todayStart = Calendar.getInstance().apply {
                 set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0)
             }.timeInMillis
 
+            val prefs = getApplication<Application>().getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
+            val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val dismissedDate = prefs.getString("dismissed_prediction_date", null)
+            val dismissedKey = prefs.getString("dismissed_prediction_key", null)
+            val candidateKey = prediction?.let { "${it.merchant}_${it.amount}" }
+            val wasDismissedToday = candidateKey != null && dismissedDate == todayStr && dismissedKey == candidateKey
+
             val alreadyTrackedToday = recentExpenses.any {
                 it.timestamp >= todayStart && it.merchant == prediction?.merchant && it.amount == prediction?.amount
             }
 
-            if (prediction != null && frequency >= 3 && !alreadyTrackedToday) {
+            if (prediction != null && frequency >= 3 && !alreadyTrackedToday && !wasDismissedToday) {
                 _smartPrediction.value = prediction
             } else {
                 _smartPrediction.value = null
@@ -965,20 +1029,27 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // 🟢 4. 新增：一键采纳预测
     fun acceptPrediction(expense: ExpenseEntity) {
+        dismissPrediction()
         val newExpense = expense.copy(
-            id = 0, // 设为 0 让数据库自动生成新 ID
-            timestamp = System.currentTimeMillis(), // 时间改为现在
-            // 👇 删除了 note = "云糯智能预测"，因为 copy() 会自动保留原账单的 note
-            originalText = "Smart Prediction" // 这个保留着，方便以后排查这是 AI 预测生成的
+            id = 0,
+            timestamp = System.currentTimeMillis(),
+            originalText = "Smart Prediction",
+            recordSource = "PREDICTION"
         )
         addExpense(newExpense)
-        dismissPrediction() // 记完就关掉卡片
     }
 
-    // 🟢 5. 新增：关掉预测卡片
     fun dismissPrediction() {
+        val current = _smartPrediction.value
+        if (current != null) {
+            val prefs = getApplication<Application>().getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
+            val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            prefs.edit()
+                .putString("dismissed_prediction_date", todayStr)
+                .putString("dismissed_prediction_key", "${current.merchant}_${current.amount}")
+                .apply()
+        }
         _smartPrediction.value = null
     }
 
@@ -1072,22 +1143,138 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    // 🟢 补上这个账户映射辅助方法 (从 NotificationListener 移植过来)
-    private fun detectAccountName(pkg: String): String {
-        return when (pkg) {
-            "my.com.tngdigital.ewallet" -> "TNG eWallet"
-            "com.grabtaxi.passenger" -> "GrabPay"
-            "com.shopee.my" -> "ShopeePay"
-            "com.maybank2u.life" -> "Maybank"
-            "com.cimb.octo", "com.cimb.clicks.android" -> "CIMB"
-            "my.com.rhbgroup.mobilebanking", "com.rhbgroup.rhbengineering", "com.rhbgroup.rhbmobilebanking" -> "RHB"
-            "com.hongleong.pb" -> "Hong Leong"
-            "my.com.publicbank.pbe" -> "Public Bank"
-            "my.com.mybsn", "com.mybsn.mobile", "net.mybsn.secure" -> "BSN"
-            "com.ambank.ambank" -> "AmBank"
-            "com.airasia.bigpay" -> "BigPay"
-            "com.bankislam.go" -> "Bank Islam"
-            else -> "Cash"
+    private fun detectAccountName(pkg: String): String =
+        NotificationParserEngine.detectAccountName(pkg)
+
+    fun dismissPendingNotification(item: PendingNotificationEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            pendingDao.delete(item)
+        }
+    }
+
+    fun retryPendingNotification(context: Context, item: PendingNotificationEntity) {
+        checkAiQuotaAndProceed(
+            context = context,
+            onLimitReached = { _showPaywall.value = true },
+            onProceed = { customKey, customModel ->
+                viewModelScope.launch(Dispatchers.IO) {
+                    val fullText = "App: ${item.packageName} (${item.accountName}). Title: ${item.title}. Message: ${item.text}"
+                    val result = AiProcessor.analyze(fullText, customKey, customModel)
+                    if (result != null && result.valid && (result.amount ?: 0.0) > 0.0) {
+                        val account = item.accountName.ifBlank { NotificationParserEngine.detectAccountName(item.packageName) }
+                        if (accountDao.exists(account) == 0) {
+                            accountDao.insert(AccountEntity(name = account))
+                        }
+                        val merchant = NotificationParserEngine.cleanMerchantName(result.merchant ?: "Unknown").ifBlank { "Unknown" }
+                        val timeSlot = getTimeSlot(item.timestamp)
+                        val memory = if (merchant != "Unknown") learningDao.getLearning(merchant, timeSlot) else null
+                        expenseDao.insert(
+                            ExpenseEntity(
+                                amount = result.amount ?: 0.0,
+                                type = result.type ?: item.guessedType,
+                                merchant = merchant,
+                                category = memory?.category ?: result.category ?: "Other",
+                                timestamp = item.timestamp,
+                                originalText = item.text,
+                                note = memory?.note ?: "",
+                                accountName = account
+                            )
+                        )
+                        pendingDao.delete(item)
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(context, context.getString(R.string.toast_recover_success), Toast.LENGTH_SHORT).show()
+                        }
+                    } else if (result != null && !result.valid) {
+                        ignoredDao.insert(
+                            IgnoredEntity(
+                                packageName = item.packageName,
+                                title = item.title,
+                                text = item.text,
+                                reason = "AI identified as non-transaction"
+                            )
+                        )
+                        pendingDao.delete(item)
+                    } else {
+                        pendingDao.markRetryFailed(item.id, "Retry failed")
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(context, context.getString(R.string.toast_recover_failed), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    fun confirmPendingAsExpense(item: PendingNotificationEntity, expense: ExpenseEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            pendingDao.delete(item)
+        }
+        addExpense(expense)
+    }
+
+    fun retryAllPendingNotifications(context: Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val pendingItems = pendingDao.getAllPendingOnce()
+            if (pendingItems.isEmpty()) return@launch
+            for (item in pendingItems) {
+                val prefs = context.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
+                val isVip = VipUtils.isUserVip(context)
+                val customKey = prefs.getString("custom_api_key", "") ?: ""
+                val customModel = prefs.getString("custom_model_name", "") ?: ""
+                val hasUnlimited = isVip || (customKey.isNotBlank() && customModel.isNotBlank())
+                if (!hasUnlimited) {
+                    val today = AiProcessor.getNetworkDate()
+                    val lastDate = prefs.getString("last_ai_usage_date", "")
+                    var usage = if (today == lastDate) prefs.getInt("daily_ai_usage", 0) else 0
+                    if (usage >= 5) break
+                    prefs.edit().putString("last_ai_usage_date", today).putInt("daily_ai_usage", usage + 1).apply()
+                }
+                val fullText = "App: ${item.packageName} (${item.accountName}). Title: ${item.title}. Message: ${item.text}"
+                val result = AiProcessor.analyze(
+                    fullText,
+                    customKey.takeIf { it.isNotBlank() },
+                    customModel.takeIf { it.isNotBlank() }
+                )
+                if (result != null && result.valid && (result.amount ?: 0.0) > 0.0) {
+                    val account = item.accountName.ifBlank { NotificationParserEngine.detectAccountName(item.packageName) }
+                    if (accountDao.exists(account) == 0) accountDao.insert(AccountEntity(name = account))
+                    val merchant = NotificationParserEngine.cleanMerchantName(result.merchant ?: "Unknown").ifBlank { "Unknown" }
+                    val memory = if (merchant != "Unknown") learningDao.getLearning(merchant, getTimeSlot(item.timestamp)) else null
+                    val rawAmt = result.amount ?: 0.0
+                    val code = CurrencyConverter.normalizeCurrency(result.currency)
+                    val rates = CurrencyConverter.getCachedRates(getApplication())
+                    val myrAmt = if (code != "MYR") CurrencyConverter.convertToMyr(rawAmt, code, rates) else rawAmt
+                    expenseDao.insert(
+                        ExpenseEntity(
+                            amount = myrAmt,
+                            type = result.type ?: item.guessedType,
+                            merchant = merchant,
+                            category = memory?.category ?: result.category ?: "Other",
+                            timestamp = item.timestamp,
+                            originalText = item.text,
+                            note = memory?.note ?: "",
+                            accountName = account,
+                            currency = code,
+                            originalAmount = if (code != "MYR") rawAmt else null,
+                            recordSource = "AI"
+                        )
+                    )
+                    pendingDao.delete(item)
+                } else if (result != null && !result.valid) {
+                    ignoredDao.insert(
+                        IgnoredEntity(
+                            packageName = item.packageName,
+                            title = item.title,
+                            text = item.text,
+                            reason = "AI identified as non-transaction"
+                        )
+                    )
+                    pendingDao.delete(item)
+                } else {
+                    pendingDao.markRetryFailed(item.id, "Retry failed")
+                }
+            }
+            FinoraWidgetProvider.requestUpdate(getApplication())
         }
     }
 
@@ -1104,6 +1291,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         c.timeInMillis = _currentMonth.value
         c.add(Calendar.MONTH, 1)
         _currentMonth.value = c.timeInMillis
+        startListeningToReport()
+    }
+
+    fun jumpToMonth(timestampMillis: Long) {
+        _currentMonth.value = timestampMillis
         startListeningToReport()
     }
 
@@ -1127,10 +1319,19 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                         }
 
                         val totalSpent = expenses.filter { it.type == "EXPENSE" }.sumOf { it.amount }
-                        val grouped = expenses.filter { it.type == "EXPENSE" }.groupBy { it.category }
-                        val topCatEntry = grouped.maxByOrNull { entry -> entry.value.sumOf { it.amount } }
+                        val totalIncome = expenses.filter { it.type == "INCOME" }.sumOf { it.amount }
+                        val pendingClaims = expenses.filter { it.claimStatus == 1 }.sumOf { it.amount }
+                        val grouped = expenses.filter { it.type == "EXPENSE" }
+                            .groupBy { it.category }
+                            .mapValues { it.value.sumOf { e -> e.amount } }
+                            .entries
+                            .sortedByDescending { it.value }
+                        val topCatEntry = grouped.firstOrNull()
                         val topCategory = topCatEntry?.key ?: "None"
-                        val topAmount = topCatEntry?.value?.sumOf { it.amount } ?: 0.0
+                        val topAmount = topCatEntry?.value ?: 0.0
+                        val categoryBreakdown = grouped.take(3).joinToString(", ") {
+                            "${it.key}: RM ${String.format(Locale.US, "%.0f", it.value)}"
+                        }
 
                         val prefs = context.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
                         val budget = prefs.getFloat("monthly_budget", 3000f).toDouble()
@@ -1140,8 +1341,17 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
                         // 🟢 呼叫 AI，传入自定义 Key 和 Model
                         val insightText = AiProcessor.generateInsight(
-                            totalSpent, budget, topCategory, topAmount, persona, lang,
-                            customKey, customModel
+                            totalSpent = totalSpent,
+                            budget = budget,
+                            topCategory = topCategory,
+                            topCategoryAmount = topAmount,
+                            persona = persona,
+                            language = lang,
+                            customApiKey = customKey,
+                            customModelName = customModel,
+                            totalIncome = totalIncome,
+                            categoryBreakdown = categoryBreakdown,
+                            pendingClaims = pendingClaims
                         )
 
                         val report = AnalysisReportEntity(
@@ -1171,13 +1381,28 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshBudgets() {
+        if (_isDemoMode.value) {
+            _monthlyBudget.value = 3500.0
+            _categoryBudgets.value = mapOf(
+                mapCategoryName(getApplication(), "Food") to 900.0,
+                mapCategoryName(getApplication(), "Transport") to 450.0,
+                mapCategoryName(getApplication(), "Shopping") to 700.0
+            )
+            return
+        }
         val prefs = getApplication<Application>().getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
         _monthlyBudget.value = prefs.getFloat("monthly_budget", 3000f).toDouble()
         val allPrefs = prefs.all
         val catMap = mutableMapOf<String, Double>()
         allPrefs.forEach { (key, value) ->
-            if (key.startsWith("budget_cat_"))
-                catMap[key.removePrefix("budget_cat_")] = (value as? Float)?.toDouble() ?: 0.0
+            if (key.startsWith("budget_cat_")) {
+                val rawKey = key.removePrefix("budget_cat_")
+                val localizedKey = mapCategoryName(getApplication(), rawKey)
+                val v = (value as? Float)?.toDouble() ?: 0.0
+                if (v > 0.0 || !catMap.containsKey(localizedKey)) {
+                    catMap[localizedKey] = v
+                }
+            }
         }
         _categoryBudgets.value = catMap
     }
@@ -1189,58 +1414,77 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateCategoryBudget(category: String, newBudget: Double) {
-        getApplication<Application>().getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
-            .edit().putFloat("budget_cat_$category", newBudget.toFloat()).apply()
+        val canonical = toCanonicalCategory(category)
+        val prefs = getApplication<Application>().getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
+        prefs.edit()
+            .remove("budget_cat_$category")
+            .putFloat("budget_cat_$canonical", newBudget.toFloat())
+            .apply()
         refreshBudgets()
+    }
+
+    suspend fun addExpenseReturningId(expense: ExpenseEntity): Int = withContext(Dispatchers.IO) {
+        if (_isDemoMode.value) {
+            val cur = (_demoExpenses.value ?: DemoDataProvider.getDemoExpenses()).toMutableList()
+            val assignedId = if (expense.id != 0) expense.id else ((cur.maxOfOrNull { it.id } ?: 9000) + 1)
+            val updated = expense.copy(id = assignedId)
+            val idx = cur.indexOfFirst { it.id == assignedId }
+            if (idx >= 0) cur[idx] = updated else cur.add(0, updated)
+            _demoExpenses.value = cur.sortedByDescending { it.timestamp }
+            return@withContext assignedId
+        }
+        var finalExpense = expense
+        if (!expense.imagePath.isNullOrBlank() && expense.imagePath.startsWith("content://")) {
+            val savedPath = ImageUtils.saveImageToInternalStorage(
+                getApplication(),
+                android.net.Uri.parse(expense.imagePath)
+            )
+            if (savedPath != null) {
+                finalExpense = expense.copy(imagePath = savedPath)
+            }
+        }
+        if (accountDao.exists(finalExpense.accountName) == 0) {
+            accountDao.insert(AccountEntity(name = finalExpense.accountName))
+        }
+        finalExpense.targetAccountName?.let {
+            if (accountDao.exists(it) == 0) accountDao.insert(AccountEntity(name = it))
+        }
+        val persistedId = if (finalExpense.id == 0) {
+            expenseDao.insert(finalExpense).toInt()
+        } else {
+            expenseDao.update(finalExpense)
+            finalExpense.id
+        }
+        if (finalExpense.type == "EXPENSE") {
+            if (finalExpense.merchant.isNotBlank()) learnUserHabit(finalExpense)
+            checkLatestExpenseForSubscription(getApplication(), finalExpense.copy(id = persistedId))
+        }
+        refreshBudgets()
+        generateSmartPrediction()
+        FinoraWidgetProvider.requestUpdate(getApplication())
+        scheduleAutoBackup()
+        persistedId
+    }
+
+    suspend fun hasDuplicateExpense(
+        merchant: String,
+        amount: Double,
+        timestamp: Long,
+        excludeId: Int = 0
+    ): Boolean = withContext(Dispatchers.IO) {
+        val windowMs = 5 * 60 * 1000L
+        val cleanMerchant = merchant.trim()
+        _rawExpenses.first().any {
+            it.id != excludeId &&
+                kotlin.math.abs(it.amount - amount) < 0.01 &&
+                it.merchant.equals(cleanMerchant, ignoreCase = true) &&
+                kotlin.math.abs(it.timestamp - timestamp) <= windowMs
+        }
     }
 
     fun addExpense(expense: ExpenseEntity) {
         viewModelScope.launch(Dispatchers.IO) {
-            // 🟢 P0 新增核心逻辑：图片转存
-            // 如果 imagePath 存在且是临时 URI (content://)，说明是刚选的图，需要转存到私有目录
-            var finalExpense = expense
-            if (!expense.imagePath.isNullOrBlank() && expense.imagePath.startsWith("content://")) {
-                // 调用我们在 Utils 里写的保存工具
-                val savedPath = ImageUtils.saveImageToInternalStorage(
-                    getApplication(),
-                    android.net.Uri.parse(expense.imagePath)
-                )
-                // 如果保存成功，更新对象里的路径为本地绝对路径
-                if (savedPath != null) {
-                    finalExpense = expense.copy(imagePath = savedPath)
-                }
-            }
-
-            // 1. 检查账户是否存在 (注意：后续所有操作都要用 finalExpense)
-            if (accountDao.exists(finalExpense.accountName) == 0)
-                accountDao.insert(AccountEntity(name = finalExpense.accountName))
-
-            finalExpense.targetAccountName?.let {
-                if (accountDao.exists(it) == 0)
-                    accountDao.insert(AccountEntity(name = it))
-            }
-
-            // 2. 插入或更新
-            if (finalExpense.id == 0) {
-                expenseDao.insert(finalExpense)
-            } else {
-                expenseDao.update(finalExpense)
-            }
-
-            // 3. AI 学习与订阅检查
-            if (finalExpense.type == "EXPENSE") {
-                if (finalExpense.merchant.isNotBlank()) learnUserHabit(finalExpense)
-                // 🟢 修复：使用 getApplication() 替代 context，使用 finalExpense 替代 newExpense
-                checkLatestExpenseForSubscription(getApplication(), finalExpense)
-            }
-
-            // 4. 刷新首页预算条 UI
-            refreshBudgets()
-
-            // 5. Google Drive 自动同步
-            if (driveServiceHelper != null) {
-                performCloudBackup(getApplication())
-            }
+            addExpenseReturningId(expense)
         }
     }
 
@@ -1262,18 +1506,68 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteExpense(expense: ExpenseEntity) {
         viewModelScope.launch(Dispatchers.IO) {
-            // 1. 删除数据库记录
-            expenseDao.delete(expense)
-
-            // 2. 刷新首页预算条 UI
-            refreshBudgets()
-
-            // 🟢 3. Google Drive 自动同步
-            // 数据变动了，同步到云端以免云端数据滞后
-            if (driveServiceHelper != null) {
-                performCloudBackup(getApplication())
+            if (_isDemoMode.value) {
+                val cur = _demoExpenses.value ?: DemoDataProvider.getDemoExpenses()
+                _demoExpenses.value = cur.filterNot { it.id == expense.id }
+                return@launch
             }
+            expenseDao.delete(expense)
+            refreshBudgets()
+            generateSmartPrediction()
+            FinoraWidgetProvider.requestUpdate(getApplication())
+            scheduleAutoBackup()
         }
+    }
+
+    fun batchDeleteExpenses(expenses: List<ExpenseEntity>) {
+        if (expenses.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (_isDemoMode.value) {
+                val ids = expenses.map { it.id }.toSet()
+                val cur = _demoExpenses.value ?: DemoDataProvider.getDemoExpenses()
+                _demoExpenses.value = cur.filterNot { it.id in ids }
+                return@launch
+            }
+            expenses.forEach { expenseDao.delete(it) }
+            refreshBudgets()
+            generateSmartPrediction()
+            FinoraWidgetProvider.requestUpdate(getApplication())
+            scheduleAutoBackup()
+        }
+    }
+
+    fun batchUpdateCategory(expenses: List<ExpenseEntity>, newCategory: String) {
+        if (expenses.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (_isDemoMode.value) {
+                val ids = expenses.map { it.id }.toSet()
+                val cur = _demoExpenses.value ?: DemoDataProvider.getDemoExpenses()
+                _demoExpenses.value = cur.map { if (it.id in ids) it.copy(category = newCategory) else it }
+                return@launch
+            }
+            expenses.forEach { expenseDao.update(it.copy(category = newCategory)) }
+            refreshBudgets()
+            FinoraWidgetProvider.requestUpdate(getApplication())
+            scheduleAutoBackup()
+        }
+    }
+
+    fun settleExpenseClaim(expense: ExpenseEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val nextStatus = if (expense.claimStatus == 2) 1 else 2
+            if (_isDemoMode.value) {
+                val cur = _demoExpenses.value ?: DemoDataProvider.getDemoExpenses()
+                _demoExpenses.value = cur.map { if (it.id == expense.id) it.copy(claimStatus = nextStatus) else it }
+                return@launch
+            }
+            expenseDao.update(expense.copy(claimStatus = nextStatus))
+            FinoraWidgetProvider.requestUpdate(getApplication())
+            scheduleAutoBackup()
+        }
+    }
+
+    fun restoreDeletedExpense(expense: ExpenseEntity) {
+        addExpense(expense.copy(id = 0))
     }
 
     suspend fun getExpenseById(id: Int): ExpenseEntity? =
@@ -1281,6 +1575,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun checkLatestExpenseForSubscription(context: Context, expense: ExpenseEntity) {
         viewModelScope.launch(Dispatchers.IO) {
+            if (expense.id != 0 && !checkedSubExpenseIds.add(expense.id)) return@launch
             if (subscriptionDao.countActiveByMerchant(expense.merchant) > 0) return@launch
             val prefs = context.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
             val ignoredIds = prefs.getStringSet("ignored_expense_ids", emptySet()) ?: emptySet()
@@ -1384,6 +1679,47 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteSubscription(sub: SubscriptionEntity) {
         viewModelScope.launch(Dispatchers.IO) { subscriptionDao.delete(sub) }
     }
+
+    fun addManualSubscription(
+        merchant: String,
+        amount: Double,
+        category: String,
+        billingDate: Int,
+        accountName: String
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (accountDao.exists(accountName) == 0) {
+                accountDao.insert(AccountEntity(name = accountName))
+            }
+            subscriptionDao.insert(
+                SubscriptionEntity(
+                    merchant = merchant.trim(),
+                    amount = amount,
+                    category = category,
+                    billingDate = billingDate.coerceIn(1, 31),
+                    accountName = accountName
+                )
+            )
+        }
+    }
+
+    fun manualRecoverIgnoredLog(log: IgnoredEntity, expense: ExpenseEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            ignoredDao.delete(log)
+        }
+        addExpense(expense)
+    }
+
+    suspend fun inferCategoryForMerchant(merchant: String, type: String): String {
+        val clean = merchant.trim()
+        if (clean.isBlank()) return mapCategoryName(getApplication(), "Other")
+        val timeSlot = getTimeSlot(System.currentTimeMillis())
+        val learned = withContext(Dispatchers.IO) {
+            learningDao.getLearning(clean, timeSlot)?.category
+        }
+        val raw = learned ?: NotificationParserEngine.inferLocalCategory(clean, clean, type)
+        return mapCategoryName(getApplication(), raw)
+    }
     fun deleteLearning(id: Int) {
         viewModelScope.launch(Dispatchers.IO) { learningDao.deleteById(id) }
     }
@@ -1403,21 +1739,15 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun adjustAccountBalance(accountName: String, actualBalance: Double) {
-        viewModelScope.launch {
-            val currentCalcBalance = accountBalances.first().find { it.name == accountName }?.balance ?: 0.0
+        viewModelScope.launch(Dispatchers.IO) {
+            val currentAccounts = _accounts.first()
+            val targetAcc = currentAccounts.find { it.name == accountName } ?: return@launch
+            val currentCalcBalance = accountBalances.first().find { it.name == accountName }?.balance ?: targetAcc.initialBalance
             val diff = actualBalance - currentCalcBalance
-            if (diff == 0.0) return@launch
-            val type = if (diff > 0) "INCOME" else "EXPENSE"
-            expenseDao.insert(ExpenseEntity(
-                amount = Math.abs(diff),
-                type = type,
-                merchant = "System Adjustment",
-                category = "Other",
-                timestamp = System.currentTimeMillis(),
-                originalText = "Manual Correction",
-                note = "Adj: ${String.format("%.2f", currentCalcBalance)} -> ${String.format("%.2f", actualBalance)}",
-                accountName = accountName
-            ))
+            if (kotlin.math.abs(diff) < 0.001) return@launch
+            // Adjust initialBalance directly so historical/monthly spending & income stats remain 100% accurate.
+            accountDao.updateInitialBalance(accountName, targetAcc.initialBalance + diff)
+            FinoraWidgetProvider.requestUpdate(getApplication())
         }
     }
 
@@ -1438,20 +1768,26 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    val filteredExpenses = combine(_rawExpenses, _currentMonth, _searchQuery) { expenses, monthTime, query ->
+    val totalNetBalance = accountBalances.map { list -> list.sumOf { it.balance } }
+
+    val filteredExpenses = combine(_rawExpenses, _currentMonth, _searchQuery, _accountFilter) { expenses, monthTime, query, accFilter ->
         val localizedExpenses = expenses.map { expense ->
             expense.copy(category = mapCategoryName(getApplication(), expense.category))
         }
-        if (query.isBlank()) {
+        val baseList = if (query.isBlank()) {
             val (start, end) = getMonthRange(monthTime)
             localizedExpenses.filter { it.timestamp in start..end }
         } else {
             localizedExpenses.filter {
                 it.merchant.contains(query, true) ||
-                        it.category.contains(query, true) ||
-                        it.note.contains(query, true)
+                    it.category.contains(query, true) ||
+                    it.note.contains(query, true) ||
+                    it.accountName.contains(query, true) ||
+                    String.format(Locale.US, "%.2f", it.amount).contains(query)
             }
         }
+        if (accFilter == null) baseList
+        else baseList.filter { it.accountName == accFilter || it.targetAccountName == accFilter }
     }
 
     val expenseStats = combine(filteredExpenses, _statsType) { list, type ->
@@ -1466,10 +1802,53 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }.sortedByDescending { it.totalAmount }
     }
 
+    val topMerchants = combine(filteredExpenses, _statsType) { list, type ->
+        list.filter { it.type == type && !it.merchant.equals("Unknown", true) && it.merchant.isNotBlank() }
+            .groupBy { it.merchant }
+            .map { (merchant, items) ->
+                MerchantStat(merchant, items.sumOf { it.amount }, items.size)
+            }
+            .sortedByDescending { it.totalAmount }
+            .take(5)
+    }
+
+    val dailyRhythm = combine(filteredExpenses, _statsType, _currentMonth) { list, type, monthMillis ->
+        val cal = Calendar.getInstance().apply { timeInMillis = monthMillis }
+        val daysInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+        val dayMap = DoubleArray(daysInMonth + 1)
+        val expCal = Calendar.getInstance()
+        list.filter { it.type == type }.forEach { exp ->
+            expCal.timeInMillis = exp.timestamp
+            val day = expCal.get(Calendar.DAY_OF_MONTH)
+            if (day in 1..daysInMonth) dayMap[day] += exp.amount
+        }
+        (1..daysInMonth).map { day -> DailySpend(day, dayMap[day]) }
+    }
+
+    val momDeltaPercent = combine(_rawExpenses, _currentMonth, _statsType) { allExpenses, monthMillis, statsType ->
+        computeMomDeltaPercent(allExpenses, monthMillis, statsType)
+    }
+
     fun onSearchQueryChanged(query: String) { _searchQuery.value = query }
     fun setStatsType(type: String) { _statsType.value = type }
     fun triggerEditFromNotification(id: Int) { _editRequest.value = id }
     fun clearEditRequest() { _editRequest.value = null }
+
+    private fun toCanonicalCategory(rawName: String): String = when (rawName) {
+        "饮食", "Food" -> "Food"
+        "交通", "Transport" -> "Transport"
+        "购物", "Shopping" -> "Shopping"
+        "娱乐", "Entertainment" -> "Entertainment"
+        "居家", "Home" -> "Home"
+        "医疗", "Medical" -> "Medical"
+        "其他", "Other" -> "Other"
+        "薪水", "Salary" -> "Salary"
+        "奖金", "Bonus" -> "Bonus"
+        "津贴", "Allowance" -> "Allowance"
+        "投资", "Investment" -> "Investment"
+        "红包", "Red Packet" -> "Red Packet"
+        else -> rawName
+    }
 
     private fun mapCategoryName(context: Context, rawName: String): String {
         return when (rawName) {
@@ -1514,29 +1893,126 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 else -> "other"
             }
         }
-    }
 
-    fun exportCsvForExcel(context: Context, uri: Uri) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val expenses = _rawExpenses.first()
-                context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { writer ->
-                    writer.write("\ufeffID,TIME,AMOUNT,MERCHANT,CATEGORY,TYPE,ACCOUNT,TARGET,NOTE\n")
-                    expenses.forEach { e ->
-                        // 🟢 格式化清洗：防止 CSV 破损
-                        val safeNote = e.note.replace("\n", " | ").replace(",", "，").replace("\"", "'")
-                        val timeStr = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(e.timestamp))
+        fun computeMonthlyTrend(allExpenses: List<ExpenseEntity>, nowMillis: Long): List<MonthlyTrend> {
+            val keyFmt = SimpleDateFormat("yyyy-MM", Locale.US)
+            val labelFmt = SimpleDateFormat("MMM", Locale.getDefault())
+            val bucketKeys = ArrayList<String>(6)
+            val bucketLabels = linkedMapOf<String, String>()
+            val bucketTotals = linkedMapOf<String, Float>()
 
-                        writer.write("${e.id},$timeStr,${e.amount},${e.merchant},${e.category},${e.type},${e.accountName},${e.targetAccountName?:""},\"$safeNote\"\n")
+            for (i in 5 downTo 0) {
+                val cal = Calendar.getInstance().apply {
+                    timeInMillis = nowMillis
+                    set(Calendar.DAY_OF_MONTH, 1)
+                    add(Calendar.MONTH, -i)
+                }
+                val key = keyFmt.format(cal.time)
+                bucketKeys.add(key)
+                bucketLabels[key] = labelFmt.format(cal.time)
+                bucketTotals[key] = 0f
+            }
+
+            allExpenses.forEach { expense ->
+                if (expense.type == "EXPENSE") {
+                    val key = keyFmt.format(Date(expense.timestamp))
+                    if (bucketTotals.containsKey(key)) {
+                        bucketTotals[key] = bucketTotals[key]!! + expense.amount.toFloat()
                     }
                 }
+            }
+
+            return bucketKeys.map { key ->
+                MonthlyTrend(bucketLabels[key] ?: key, bucketTotals[key] ?: 0f)
+            }
+        }
+
+        fun computeMomDeltaPercent(
+            allExpenses: List<ExpenseEntity>,
+            monthMillis: Long,
+            type: String = "EXPENSE"
+        ): Double? {
+            val fmt = SimpleDateFormat("yyyy-MM", Locale.US)
+            val curCal = Calendar.getInstance().apply { timeInMillis = monthMillis; set(Calendar.DAY_OF_MONTH, 1) }
+            val prevCal = Calendar.getInstance().apply { timeInMillis = curCal.timeInMillis; add(Calendar.MONTH, -1) }
+            val curKey = fmt.format(curCal.time)
+            val prevKey = fmt.format(prevCal.time)
+
+            var curTotal = 0.0
+            var prevTotal = 0.0
+            allExpenses.forEach { exp ->
+                if (exp.type == type) {
+                    when (fmt.format(Date(exp.timestamp))) {
+                        curKey -> curTotal += exp.amount
+                        prevKey -> prevTotal += exp.amount
+                    }
+                }
+            }
+            if (prevTotal <= 0.0) return null
+            return ((curTotal - prevTotal) / prevTotal) * 100.0
+        }
+    }
+
+    fun exportCsvRange(
+        context: Context,
+        uri: Uri,
+        startMillis: Long?,
+        endMillis: Long?,
+        rangeLabel: String
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val allExpenses = _rawExpenses.first().map {
+                    it.copy(category = mapCategoryName(context, it.category))
+                }
+                val ranged = ReportExporter.filterExpensesByRange(allExpenses, startMillis, endMillis)
+                val balances = accountBalances.first()
+                ReportExporter.exportCsvReport(context, uri, ranged, balances, rangeLabel)
                 withContext(Dispatchers.Main) {
                     Toast.makeText(context, context.getString(R.string.toast_export_success), Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "Export failed: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
             }
         }
+    }
+
+    fun exportPdfRange(
+        context: Context,
+        uri: Uri,
+        startMillis: Long?,
+        endMillis: Long?,
+        rangeLabel: String
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val allExpenses = _rawExpenses.first().map {
+                    it.copy(category = mapCategoryName(context, it.category))
+                }
+                val ranged = ReportExporter.filterExpensesByRange(allExpenses, startMillis, endMillis)
+                val balances = accountBalances.first()
+                ReportExporter.exportPdfFinancialReport(context, uri, ranged, balances, rangeLabel)
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        context,
+                        if (Locale.getDefault().language == "zh") "财务报告 PDF 导出成功" else "Financial PDF exported",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "PDF export failed: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    fun exportCsvForExcel(context: Context, uri: Uri) {
+        exportCsvRange(context, uri, null, null, "All Time")
     }
 
     // 本地备份 (导出加密文件)

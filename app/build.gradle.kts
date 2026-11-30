@@ -16,8 +16,8 @@ android {
         applicationId = "com.example.aiexpensetracker"
         minSdk = 26
         targetSdk = 36
-        versionCode = 26
-        versionName = "6.0.0"
+        versionCode = 27
+        versionName = "7.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -137,6 +137,7 @@ dependencies {
     implementation(platform("com.google.firebase:firebase-bom:34.9.0"))
     implementation("com.google.firebase:firebase-database")
     implementation("com.google.firebase:firebase-auth") // 🟢 收款验证设备登录用
+    implementation("com.google.firebase:firebase-firestore") // 🍩 Donutties 订单自动对账用
 
     // 🟢 Google 登录（Credential Manager，Google 官方现行推荐做法，取代已弃用的 play-services-auth 旧登录流程）
     implementation("androidx.credentials:credentials:1.3.0")

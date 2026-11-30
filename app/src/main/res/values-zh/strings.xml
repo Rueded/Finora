@@ -2,12 +2,19 @@
     <string name="app_name">Finora</string>
     <string name="app_title">AI 智能记账 (RM)</string>
     <string name="stats_title">收支统计分析</string>
-    <string name="service_running">🟢 监听运行中</string>
-    <string name="service_paused">⚪ 服务已暂停</string>
+    <string name="service_running">自动记账运行中</string>
+    <string name="service_paused">自动记账已暂停</string>
     <string name="tab_transactions">明细</string>
     <string name="tab_stats">统计</string>
+    <string name="budget">预算</string>
+    <string name="add_trans">新增交易</string>
+    <string name="manual_input">手动输入</string>
+    <string name="camera">拍照</string>
+    <string name="gallery">相册</string>
+    <string name="general">通用</string>
+    <string name="update">检查更新</string>
     <string name="search_hint">搜商家、分类、金额或日期...</string>
-    <string name="search_result_hint">🔍 显示搜索结果 (包含所有月份)</string>
+    <string name="search_result_hint">搜索结果 · 包含全部月份</string>
     <string name="no_data_month">本月暂无账单</string>
     <string name="no_data_search">未找到匹配账单</string>
     <string name="total_income">总收入</string>
@@ -50,15 +57,17 @@
     <string name="settings_restore">恢复数据 (JSON)</string>
     <string name="settings_import">导入数据</string>
     <string name="settings_fix">修复自动记账</string>
-    <string name="settings_language">语言 / Language</string>
-    <string name="settings_dark_mode">深色模式 / Dark Mode</string>
-    <string name="persona_toxic">毒舌</string>
-    <string name="persona_gentle">温柔</string>
-    <string name="persona_neutral">理性</string>
-    <string name="stats_ai_title">AI 财务顾问</string>
+    <string name="settings_language">语言</string>
+    <string name="settings_dark_mode">深色模式</string>
+    <string name="settings_feedback">意见反馈</string>
+    <string name="settings_premium">高级版</string>
+    <string name="persona_toxic">犀利直接</string>
+    <string name="persona_gentle">温和鼓励</string>
+    <string name="persona_neutral">专业分析</string>
+    <string name="stats_ai_title">Finora AI 财务顾问</string>
     <string name="stats_analyze_btn">分析</string>
     <string name="stats_generating">生成中...</string>
-    <string name="stats_hint">点击刷新按钮，让 AI 分析你本月的消费习惯。</string>
+    <string name="stats_hint">点击刷新按钮，让 AI 分析你本月的收支结构与消费习惯。</string>
     <string name="toast_success_add">记账成功</string>
     <string name="toast_success_edit">修改成功</string>
     <string name="toast_export_success">导出成功！</string>
@@ -82,6 +91,7 @@
     <string name="service_paused_desc">服务已暂停，不记录新账单</string>
     <string name="service_btn_pause">暂停服务</string>
     <string name="service_btn_paused">已暂停</string>
+    <string name="service_btn_resume">恢复监听</string>
     <string name="service_started_toast">AI 记账服务已启动</string>
     <string name="notif_saved_title">记账成功: %s</string>
     <string name="notif_auto_note">已自动标记为: %s (点击修改)</string>
@@ -95,7 +105,7 @@
     <string name="type_trans">转账</string>
     <string name="text_reserved">预留</string>
     <string name="text_daily_summary">每日汇总</string>
-    <string name="text_upcoming">📅 预留 / 订阅</string>
+    <string name="text_upcoming">即将扣款 / 预留</string>
     <string name="text_subscription_fixed">订阅 / 固定支出</string>
     <string name="dialog_delete_category">删除分类</string>
     <string name="dialog_delete_category_msg">确定要删除“%1$s”吗？</string>
@@ -109,7 +119,7 @@
     <string name="text_system_adjustment">系统修正</string>
     <string name="text_manual_correction">手动余额校准</string>
     <string name="text_balance_adjusted">修正: %1$s -> %2$s</string>
-    <string name="sub_detect_title">🔍 检测到潜在订阅</string>
+    <string name="sub_detect_title">检测到潜在订阅</string>
     <string name="sub_detect_msg">“%1$s” (RM %2$s) 是每月的固定订阅吗？</string>
     <string name="btn_yes_add">是的</string>
     <string name="btn_no">忽略</string>
@@ -119,7 +129,182 @@
     <string name="about_ai_label">AI 辅助代码生成</string>
     <string name="about_ai_value">由 Google Gemini 驱动</string>
     <string name="about_privacy_title">数据透明度与隐私政策</string>
-    <string name="about_privacy_body">本应用高度重视您的隐私。所有财务数据（交易、余额、历史记录）均使用加密数据库本地存储在您的设备上。\n\n1. 通知处理：\n所有通知均在设备本地处理。仅将用于交易分析的相关文本内容发送给 AI。\n\n2. 无云端存储：\n没有任何个人财务数据存储在服务器上。卸载应用将删除所有本地数据（除非用户已手动导出）。\n\n3. AI 辅助：\nAI 仅作为交易检测和分类的辅助工具。个性化规则仅存储在本地设备上。\n\n----------------\n\n[English Version]\nThis app prioritizes your privacy. All financial data is stored locally on your device.\n\n1. Notification Processing:\nProcessed locally on-device. Only relevant text is sent to AI for analysis.\n\n2. No Cloud Storage:\nNo data is stored on servers. Uninstalling removes all data.\n\n3. AI Assistance:\nAI is used solely for classification support.</string>
+    <string name="label_add_breakdown">添加商品明细</string>
+    <string name="hint_item_name">商品名称</string>
+    <string name="btn_add_item">添加一项</string>
+    <string name="label_selected_total">已选: RM %s</string>
+    <string name="toast_parse_success">成功提取 %1$d 项，总额已更新</string>
+    <string name="toast_parse_fail">未识别到格式 (例如: 苹果 - 10)</string>
+    <string name="label_rounding">凑整 (5 sen)</string>
+    <string name="label_add_tax_header">添加税费 (计入总额):</string>
+    <string name="text_subtotal">小计: %1$s</string>
+    <string name="cloud_title">Google Drive 云端同步</string>
+    <string name="cloud_connect_btn">连接 Google Drive</string>
+    <string name="cloud_connected_msg">已连接 (自动同步中)</string>
+    <string name="cloud_backup_short">备份</string>
+    <string name="cloud_restore_short">恢复</string>
+    <string name="text_tax_plus">+%1$s 税</string>
+    <string name="btn_attach_receipt">上传收据</string>
+    <string name="hint_note_example">例: 3x 牛奶 15, 面包 5</string>
+    <string name="dialog_title_add_tax">添加自定义税费</string>
+    <string name="dialog_title_delete_tax">删除税费?</string>
+    <string name="dialog_msg_delete_tax">确定删除 \'%1$s\'?</string>
+    <string name="error_cannot_delete_default">无法删除默认税费</string>
+    <string name="toast_ai_pay_detected">AI 识别支付: %1$s</string>
+    <string name="feedback_hint">告诉我们你遇到的 Bug 或有什么好建议。</string>
+    <string name="feedback_placeholder">例如：点击保存按钮时闪退了...</string>
+    <string name="feedback_attach_image">附上截图 (可选)</string>
+    <string name="feedback_image_attached">截图已添加</string>
+    <string name="feedback_empty_toast">请先输入反馈内容</string>
+    <string name="feedback_success_toast">发送成功，感谢您的反馈！</string>
+    <string name="feedback_send_btn">发送反馈</string>
+    <string name="settings_ai_config_title">AI 引擎与 API Key</string>
+    <string name="vip_activated">VIP 已激活</string>
+    <string name="vip_free_plan">免费计划</string>
+    <string name="vip_unlimited">无限次 AI 使用</string>
+    <string name="vip_limited">每日 5 次 AI 额度</string>
+    <string name="settings_custom_api_key">自定义 API Key (可选)</string>
+    <string name="settings_custom_model">自定义模型名称 (可选)</string>
+    <string name="settings_custom_model_hint">例如：gemini-3.5-flash-lite</string>
+    <string name="settings_ai_leave_blank">留空则使用内置默认设置。</string>
+    <string name="btn_save_config">保存设置</string>
+    <string name="toast_ai_config_saved">AI 设置已保存！</string>
+    <string name="desc_hide_key">隐藏 Key</string>
+    <string name="desc_show_key">显示 Key</string>
+    <string name="vip_remaining_quota">今日免费剩余: %1$d / %2$d</string>
+    <string name="paywall_title">今日额度已用完</string>
+    <string name="paywall_message">您今天的 5 次免费 AI 额度已用完。\n\n请明天再来，或者前往设置中输入您自己的 API Key 解锁无限次数！</string>
+    <string name="paywall_btn_settings">前往设置</string>
+    <string name="paywall_btn_cancel">取消</string>
+
+    <string name="toast_recover_success">已恢复交易记录</string>
+    <string name="toast_recover_failed">未识别为有效交易，记录已保留。</string>
+    <string name="premium_title">升级到 VIP</string>
+    <string name="premium_title1">升级高级版</string>
+    <string name="premium_subtitle">解锁 AI 记账的全部潜能，掌控您的财富。</string>
+    <string name="premium_feat_1">无限次 AI 收据扫描</string>
+    <string name="premium_feat_2">无限次 AI 专属财务顾问</string>
+    <string name="premium_feat_3">自动记账与智能分类</string>
+    <string name="premium_feat_4">优先客服支持与更新</string>
+
+    <string name="premium_plan_monthly">连续包月</string>
+    <string name="premium_plan_yearly">年度会员</string>
+    <string name="premium_plan_lifetime">永久买断</string>
+    <string name="premium_best_value">最划算</string>
+
+    <string name="premium_btn_upgrade">立即升级</string>
+    <string name="premium_btn_redeem">使用兑换码激活</string>
+    <string name="premium_duitnow_title">通过 DuitNow / TNG eWallet 付款</string>
+    <string name="premium_scan_to_pay">扫码支付 %1$s</string>
+    <string name="premium_important_notice">⚠️ 重要提示：请务必在转账备注 (Reference/Remarks) 中准确填写此代码，系统将自动为您开通：</string>
+    <string name="premium_waiting_payment">正在等待付款确认...</string>
+
+    <string name="premium_btn_renew">续费 %1$s</string>
+    <string name="premium_btn_pay">去付款 %1$s</string>
+    <string name="premium_btn_owned">已拥有该套餐</string>
+    <string name="premium_vip">VIP 会员已激活</string>
+
+    <string name="premium_lifetime_access">永久有效</string>
+    <string name="premium_expires_on">到期时间：%1$s</string>
+
+    <string name="update_checking">正在检查更新...</string>
+    <string name="update_latest">当前已是最新版本！🎉</string>
+    <string name="update_failed">检查更新失败，请检查网络。</string>
+    <string name="update_available">发现新版本！</string>
+    <string name="update_version">版本号：%1$s</string>
+    <string name="update_whats_new">What\'s New / 更新日志:</string>
+    <string name="update_now">立即更新</string>
+    <string name="update_later">以后再说</string>
+    <string name="update_invalid_link">下载链接无效，请联系客服。</string>
+    <string name="update_downloading">正在下载更新: %1$d%%</string>
+    <string name="update_download_start">开始下载，请在通知栏查看进度。</string>
+    <string name="update_download_failed">下载失败，请稍后重试。</string>
+    <string name="chat_network_error">Finora AI 暂时无法连接，请稍后再试。</string>
+
+    <string name="chat_title">Finora AI 助手</string>
+    <string name="chat_welcome">你好，我是 Finora AI。你可以直接输入消费记录让我记账，或随时查询任意时间的账单与趋势。</string>
+    <string name="chat_placeholder">例如：这个月饮食花了多少钱...</string>
+    <string name="chat_loading_search">正在检索账本...</string>
+    <string name="chat_loading_details">正在整理明细...</string>
+    <string name="chat_loading_summary">正在汇总数据...</string>
+    <string name="chat_add_success">已记录这笔交易：</string>
+    <string name="chat_add_fail_amount">未能识别到具体金额，请补充数字后重试。</string>
+
+    <string name="predict_title">智能记账提醒</string>
+    <string name="predict_message">今天在 %1$s 有消费吗？</string>
+    <string name="predict_amount">常见金额：RM %1$s</string>
+    <string name="btn_record_it">记一笔</string>
+    <string name="btn_no_need">不用啦</string>
+
+
+    <!-- 交易提醒通知渠道 -->
+    <string name="notif_channel_transaction_name">交易提醒</string>
+
+    <!-- AI 识别成功 -->
+    <!-- %1$s = 金额字符串，例如 "9.90" -->
+    <string name="notif_saved_verified_title">✅ 已记录：RM %1$s</string>
+
+    <!-- 待审核（本地兜底） -->
+    <string name="notif_saved_unverified_title">📝 已记录：RM %1$s</string>
+
+    <!-- 通知正文 -->
+    <!-- %1$s = 商家名，%2$s = 备注 -->
+    <string name="notif_body_auto_matched">%1$s · %2$s（点击编辑）</string>
+    <string name="notif_body_needs_input">%1$s · 点击补充详情</string>
+
+    <!-- ========================================== -->
+    <!-- AI 配额超限通知                            -->
+    <!-- ========================================== -->
+    <string name="notif_quota_title">⚠️ 今日 AI 次数已用完</string>
+    <string name="notif_quota_desc">有一笔交易未能识别，点击升级 VIP 或填入自己的 API Key。</string>
+
+    <!-- ========================================== -->
+    <!-- 待审核（Regex 兜底）                       -->
+    <!-- ========================================== -->
+    <string name="merchant_pending_review">待审核</string>
+    <string name="notif_tap_to_confirm">点击确认账单详情</string>
+    <!-- %1$s = 金额字符串，例如 "9.90" -->
+    <string name="toast_pending_review">⚠️ 待审核账单：RM %1$s</string>
+    <!-- %1$s = 原因，例如 "AI Failed" -->
+    <string name="note_pending_review">⚠️ 待审核（%1$s，本地备用提取）</string>
+
+    <!-- ========================================== -->
+    <!-- VIP 自动收款识别                           -->
+    <!-- ========================================== -->
+    <string name="category_business_income">商业收入</string>
+    <string name="note_auto_vip_income">App 自动发货收款</string>
+
+    <!-- ========================================== -->
+    <!-- 转账自动合并                               -->
+    <!-- ========================================== -->
+    <string name="note_auto_merged_transfer">自动合并转账</string>
+    <string name="note_auto_merged">自动合并</string>
+    <!-- %1$s = 金额字符串，例如 "9.90" -->
+    <string name="notif_transfer_title">转账 RM %1$s</string>
+
+    <string name="toast_copied">已复制: %1$s</string>
+    <string name="toast_payment_success">支付成功，VIP 会员已激活</string>
+    <string name="toast_lifetime_activated">永久 VIP 会员已激活</string>
+    <string name="code_used">该兑换码已使用！</string>
+    <string name="premium_redeem_title">兑换码激活</string>
+    <string name="premium_redeem_hint">请输入您的兑换码</string>
+    <string name="premium_redeem_confirm">兑换</string>
+    <string name="premium_redeem_cancel">取消</string>
+    <string name="toast_invalid_code">兑换码无效或已过期</string>
+    <string name="premium_plan_monthly_sub">/ 月</string>
+    <string name="premium_plan_yearly_sub">/ 年 (省 25%)</string>
+    <string name="premium_plan_lifetime_sub">一次性买断</string>
+    <string name="premium_badge_best_value">最划算</string>
+    <string name="premium_sender_name_label">付款人银行姓名</string>
+    <string name="premium_sender_name_hint">例如: CHONG WEI JIAN</string>
+    <string name="premium_enter_name_to_show_qr">请先输入姓名\n以显示付款二维码</string>
+    <string name="premium_exact_amount_warning">⚠️ 免责声明：请务必转账【完全一致】的金额（如 RM 9.90）。转账任何其他金额（包括多加几分钱）系统将无法识别并自动发货。</string>
+    <string name="premium_name_too_short">请输入至少 3 个字符以显示收款码。</string>
+    <string name="premium_support_btn">付款后未自动开通？点此联系客服</string>
+    <string name="premium_support_email_subject">VIP 补发申诉 - %1$s</string>
+    <string name="premium_support_email_body">你好，\n\n我已完成付款，但 VIP 未自动开通，请协助核查。\n\n我输入的姓名: %1$s\n购买套餐: %2$s\n操作时间: %3$s\n\n【请在此处附上您的付款截图】</string>
+    <string name="premium_sender_name_warning">⚠️ 重要提示：请在上方准确输入您转账时的银行账户姓名（全大写或拼音与银行户口名字一致），系统将以此自动为您开通 VIP。</string>
+    <string name="about_privacy_body">本应用高度重视您的隐私。所有财务数据（交易、余额、历史记录）均使用加密数据库本地存储在您的设备上。\n\n1. 通知处理：\n所有通知均在设备本地处理。仅将用于交易分析的相关文本内容发送给 AI。\n\n2.本地与私有云存储： 无第三方服务器介入。数据仅存于您的设备或个人的 Google Drive 中。卸载前请确保已执行云端备份。\n\n3. AI 辅助：\nAI 仅作为交易检测和分类的辅助工具。个性化规则仅存储在本地设备上。\n\n----------------\n</string>
     <string name="about_desc">设计与整合\n白开水 (Bai Kai Shui)\n\nAI 代码生成\nPowered by Google Gemini\n\n数据隐私说明\n本应用所有财务数据仅存储在本地设备。无云端服务器。通知仅在本地处理。</string>
 
     <!-- 🟢 监听 App 白名单设置页 -->

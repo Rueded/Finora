@@ -1,21 +1,29 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Finora R8 / ProGuard keep rules
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+-keepattributes Signature
+-keepattributes *Annotation*
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Room entities & generated classes
+-keep class * extends androidx.room.RoomDatabase
+-keep @androidx.room.Entity class * { *; }
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# App data models serialized via JSON / Gson / Drive / Firebase
+-keep class com.example.aiexpensetracker.database.** { *; }
+-keep class com.example.aiexpensetracker.network.** { *; }
+-keep class com.example.aiexpensetracker.donut.** { *; }
+-keep class com.example.aiexpensetracker.viewmodel.AppUpdateInfo { *; }
+-keep class com.example.aiexpensetracker.viewmodel.ReceiptItemUI { *; }
+
+# Gson / Retrofit / OkHttp
+-keepclassmembers class * {
+    @com.google.gson.annotations.SerializedName <fields>;
+}
+-dontwarn okio.**
+-dontwarn javax.annotation.**
+
+# Google Drive API & Play Services
+-keep class com.google.api.client.** { *; }
+-keep class com.google.api.services.drive.** { *; }
+-dontwarn com.google.api.client.**
+-dontwarn org.apache.commons.logging.**
+-dontwarn java.awt.**

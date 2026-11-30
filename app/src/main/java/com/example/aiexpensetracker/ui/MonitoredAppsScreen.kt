@@ -6,15 +6,15 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,6 +27,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.example.aiexpensetracker.R
+import com.example.aiexpensetracker.ui.components.FinoraCard
+import com.example.aiexpensetracker.ui.components.FinoraSubScreenTopBar
+import com.example.aiexpensetracker.ui.theme.LocalFinoraColors
 import com.example.aiexpensetracker.utils.MonitoredAppsUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -95,54 +98,55 @@ fun MonitoredAppsScreen(onBack: () -> Unit) {
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    val semantics = LocalFinoraColors.current
 
-        // 顶部说明卡片
-        Card(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
-            )
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text(
-                    stringResource(R.string.whitelist_intro_title),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    stringResource(R.string.whitelist_intro_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .navigationBarsPadding()
+    ) {
+        FinoraSubScreenTopBar(
+            title = stringResource(R.string.whitelist_menu_title),
+            onBack = onBack,
+            actions = {
+                IconButton(onClick = {
+                    MonitoredAppsUtils.resetToDefault(context)
+                    monitored = MonitoredAppsUtils.getMonitoredPackages(context)
+                }) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = stringResource(R.string.whitelist_reset_desc))
+                }
             }
+        )
+
+        FinoraCard(
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+            contentPadding = PaddingValues(14.dp)
+        ) {
+            Text(
+                stringResource(R.string.whitelist_intro_title),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                stringResource(R.string.whitelist_intro_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedTextField(
-                value = searchText,
-                onValueChange = { searchText = it },
-                modifier = Modifier.weight(1f),
-                placeholder = { Text(stringResource(R.string.whitelist_search_hint)) },
-                leadingIcon = { Icon(Icons.Default.Search, null) },
-                singleLine = true
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            IconButton(onClick = {
-                MonitoredAppsUtils.resetToDefault(context)
-                monitored = MonitoredAppsUtils.getMonitoredPackages(context)
-            }) {
-                Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.whitelist_reset_desc))
-            }
-        }
+        OutlinedTextField(
+            value = searchText,
+            onValueChange = { searchText = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            placeholder = { Text(stringResource(R.string.whitelist_search_hint)) },
+            leadingIcon = { Icon(Icons.Outlined.Search, null) },
+            shape = RoundedCornerShape(14.dp),
+            colors = OutlinedTextFieldDefaults.colors(unfocusedBorderColor = semantics.hairline),
+            singleLine = true
+        )
 
         Text(
             stringResource(R.string.whitelist_selected_count, monitored.size),

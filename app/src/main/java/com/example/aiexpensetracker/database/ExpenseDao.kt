@@ -5,6 +5,7 @@ import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.*
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -14,6 +15,8 @@ interface ExpenseDao {
 
     @Delete
     suspend fun delete(expense: ExpenseEntity)
+    @Update
+    suspend fun update(expense: ExpenseEntity)
 
     @Query("SELECT * FROM expenses ORDER BY timestamp DESC")
     fun getAllExpenses(): Flow<List<ExpenseEntity>>
@@ -30,4 +33,21 @@ interface ExpenseDao {
         LIMIT 1
     """)
     suspend fun findMatchingTransaction(amount: Double, targetType: String, startTime: Long, endTime: Long): ExpenseEntity?
+
+    @Query("""
+        SELECT * FROM expenses 
+        WHERE merchant LIKE '%' || :keyword || '%' 
+        OR note LIKE '%' || :keyword || '%' 
+        OR category LIKE '%' || :keyword || '%'
+        ORDER BY timestamp DESC
+    """)
+    suspend fun searchByKeyword(keyword: String): List<ExpenseEntity>
+
+    // 🟢 新增：用于根据时间段查账
+    @Query("""
+        SELECT * FROM expenses 
+        WHERE timestamp BETWEEN :startTime AND :endTime 
+        ORDER BY timestamp DESC
+    """)
+    suspend fun getExpensesByTimeRange(startTime: Long, endTime: Long): List<ExpenseEntity>
 }
