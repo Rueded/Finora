@@ -286,6 +286,7 @@ fun HomeScreen(
         val listener = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 isTracking = prefs.getBoolean("tracking_enabled", true)
+                viewModel.autoRestoreOnOpen(context)
             }
         }
         val lifecycle = (context as LifecycleOwner).lifecycle

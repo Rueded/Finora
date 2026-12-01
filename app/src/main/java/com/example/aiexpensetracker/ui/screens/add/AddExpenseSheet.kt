@@ -76,9 +76,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.material3.SheetValue
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
@@ -173,7 +175,11 @@ fun AddExpenseSheet(
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE) }
     val semantics = LocalFinoraColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // Swiping the sheet away with unsaved input must not actually hide it: otherwise the "Save as draft?" dialog's
+    // "Keep Editing" leaves an invisible sheet whose scrim blocks the whole screen.
+    var showDraftConfirmDialog by remember { mutableStateOf(false) }
+    var blockHideForDraft by remember { mutableStateOf(false) }
+    var sheetKey by remember { mutableStateOf(0) }
     var showRawNotification by remember { mutableStateOf(false) }
     var pendingDuplicateAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
@@ -237,7 +243,6 @@ fun AddExpenseSheet(
     var showDetails by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf("") }
     var isDraftRestored by remember { mutableStateOf(false) }
-    var showDraftConfirmDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (expenseToEdit == null && scannedReceipt == null) {
@@ -292,6 +297,8 @@ fun AddExpenseSheet(
         showDraftConfirmDialog = false
         onDismiss()
     }
+
+    blockHideForDraft = hasUnsavedManualInput()
 
     fun attemptClose() {
         if (hasUnsavedManualInput()) {
@@ -541,6 +548,17 @@ fun AddExpenseSheet(
         }
     }
 
+    // The sheet is rebuilt (new state, new slide-in) after "Keep Editing" so it can never stay hidden / half-sized.
+    key(sheetKey) {
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { target ->
+            if (target == SheetValue.Hidden && blockHideForDraft) {
+                showDraftConfirmDialog = true
+                false
+            } else true
+        }
+    )
     ModalBottomSheet(
         onDismissRequest = { attemptClose() },
         sheetState = sheetState,
@@ -1457,11 +1475,12 @@ fun AddExpenseSheet(
             }
         }
     }
+    } // key(sheetKey)
 
     if (showDraftConfirmDialog) {
         val isZhDlg = Locale.getDefault().language == "zh"
         AlertDialog(
-            onDismissRequest = { showDraftConfirmDialog = false },
+            onDismissRequest = { showDraftConfirmDialog = false; sheetKey++ },
             title = { Text(if (isZhDlg) "存为草稿？" else "Save as draft?") },
             text = {
                 Text(
@@ -1482,7 +1501,10 @@ fun AddExpenseSheet(
                     ) {
                         Text(if (isZhDlg) "放弃" else "Discard")
                     }
-                    TextButton(onClick = { showDraftConfirmDialog = false }) {
+                    TextButton(onClick = {
+                        showDraftConfirmDialog = false
+                        sheetKey++
+                    }) {
                         Text(if (isZhDlg) "继续编辑" else "Keep Editing")
                     }
                 }

@@ -1,10 +1,17 @@
-# v7.0.3 — VIP server edition
-- VIP plans, prices (sen), free daily AI quota and promo text are remote-configurable via `app_config/vip` (defaults unchanged: RM9.90 / 89.90 / 199, 5 free/day).
-- DuitNow payments are now per-order: unique order reference + 1-9 sen suffix; receiver device only grants VIP when amount and payer name/reference match a pending order. Raw notification text is no longer uploaded.
-- VIP entitlements live on the server under `entitlements/<uid>/grants` and follow the user's Google account (restore on new phone / reinstall).
-- New VIP screen: dynamic plans, order flow, Google account card, redeem via server-verified codes.
-- New RTDB rules (`firebase/database.rules.json`) + `firebase/app_config_vip.json`; `global_payments` removed. See `firebase/部署说明.md`.
-- Not compiled in the authoring environment: build in Android Studio and report any errors.
+# Finora v7.0.3 — VIP Server Edition & Forced Update
+
+- **VIP is now server-side**: entitlements live in Firebase (`entitlements/<uid>/grants`) and are bound to the user's Google account. Reinstalling or switching phones restores VIP after signing in with the same Google account. A local cache can only be upgraded by the server, never downgraded, so existing VIP users keep their access.
+- **Remote-configurable plans**: plans, prices (in sen), free daily AI quota and promo text are read from `app_config/vip`. Built-in defaults are unchanged (RM 9.90 / RM 89.90 / RM 199, 5 free AI requests per day), so prices can change without shipping a new APK.
+- **Safer DuitNow payments**: every purchase creates a unique order (reference + a random 1-9 sen suffix). The receiver device grants VIP only when the amount and the payer name or order reference match a pending order. Raw notification text is no longer uploaded, and the old `global_payments` node is removed.
+- **New VIP screen**: dynamic plan cards, order and payment sheet, Google account card, free-vs-VIP summary, and redeem via server-verified codes.
+- **Forced update**: `app_updates/latest` supports `minVersionCode` and `force`. Builds below the minimum get a dialog that cannot be dismissed (only "Update now" or "Exit app"), and the requirement is cached so going offline does not unlock an old build. Versions up to 7.0.2 do not contain this check and cannot be forced remotely; the server-side rules protect against them instead.
+- **Auto-sync between devices**: on every app start (and when returning to the app, at most once a minute) Finora silently pulls the Drive backup and adds any transactions, accounts, subscriptions and memories that are missing on this device. It only adds; it never deletes or overwrites settings, budgets or your API key. Backups are paused while a restore is running so stale data cannot overwrite the cloud copy. Note: an entry deleted on one device can come back from the other device's backup.
+- **Fix**: swiping down the Add Expense sheet with unsaved input, then tapping "Keep Editing", left an invisible sheet blocking the home screen. The sheet now stays open until you choose Save Draft or Discard.
+- **Fix**: an unescaped apostrophe in `values/strings.xml` broke resource merging.
+- **Deploy**: new `firebase/database.rules.json`, `firebase/app_config_vip.json` and the "VIP server" and "Forced update" sections of `firebase/部署说明.md`. Version bumped to 7.0.3 (versionCode 28).
+- **Known limits**: the free daily quota counter is local, and a rooted phone can still edit local VIP flags. A backend that proxies AI requests would close both.
+
+---
 
 # Finora v7.0.2 — Chat Query & Redeem Security
 

@@ -610,6 +610,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             driveServiceHelper = DriveServiceHelper(googleDriveService)
 
             Log.d("Drive", "Helper initialized successfully")
+            autoRestoreOnOpen(context)
 
             // 5. 🟢 登录成功后，立刻尝试一次自动备份
             //performCloudBackup(context)
@@ -684,17 +685,18 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // 🟢 2. 云端恢复 (ZIP 版：解压图片 + 解密数据)
-    fun performCloudRestore(context: Context) {
+    fun performCloudRestore(context: Context, silent: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
             if (driveServiceHelper == null) {
-                withContext(Dispatchers.Main) {
+                if (!silent) withContext(Dispatchers.Main) {
                     Toast.makeText(context, "Google Drive not connected", Toast.LENGTH_SHORT).show()
                 }
                 return@launch
             }
-
+            // Held for the whole restore so an auto-backup can never upload stale local data in the middle of it.
+            backupMutex.withLock {
             try {
-                withContext(Dispatchers.Main) {
+                if (!silent) withContext(Dispatchers.Main) {
                     Toast.makeText(context, "🔍 Searching backup...", Toast.LENGTH_SHORT).show()
                 }
 
@@ -705,7 +707,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     // 🟢 修复：区分"确实没有备份"和"搜索过程本身出错了"这两种情况，
                     // 之前不管是哪种都显示同一句"No backup found"，出了问题也不知道往哪查。
                     val err = driveServiceHelper?.lastError
-                    withContext(Dispatchers.Main) {
+                    if (!silent) withContext(Dispatchers.Main) {
                         val msg = if (err != null) {
                             context.getString(R.string.restore_search_failed, err)
                         } else {
@@ -721,7 +723,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 val success = driveServiceHelper?.downloadZipFile(tempZip, fileId)
 
                 if (success == true) {
-                    withContext(Dispatchers.Main) {
+                    if (!silent) withContext(Dispatchers.Main) {
                         Toast.makeText(context, "📦 Unzipping & Restoring...", Toast.LENGTH_SHORT).show()
                     }
 
@@ -735,19 +737,20 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
                         if (plainJson.isNotEmpty() && plainJson.trim().startsWith("{")) {
                             // E. 恢复数据库
-                            restoreFromJsonString(plainJson, context, restoreVip = true) // Drive appDataFolder (own account)
+                            // Silent (automatic) restore only merges ledger data; settings/budgets/API key are left alone.
+                            restoreFromJsonString(plainJson, context, restoreVip = !silent, restorePrefs = !silent)
 
                             withContext(Dispatchers.Main) {
                                 refreshBudgets()
-                                Toast.makeText(context, "✅ Full Restore Complete!", Toast.LENGTH_LONG).show()
+                                if (!silent) Toast.makeText(context, "✅ Full Restore Complete!", Toast.LENGTH_LONG).show()
                             }
-                        } else {
+                        } else if (!silent) {
                             withContext(Dispatchers.Main) {
                                 Toast.makeText(context, "❌ Decryption Failed.", Toast.LENGTH_LONG).show()
                             }
                         }
                     }
-                } else {
+                } else if (!silent) {
                     withContext(Dispatchers.Main) {
                         val reason = driveServiceHelper?.lastError
                         Toast.makeText(
@@ -764,11 +767,26 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
             } catch (e: Exception) {
                 e.printStackTrace()
-                withContext(Dispatchers.Main) {
+                if (!silent) withContext(Dispatchers.Main) {
                     Toast.makeText(context, "Restore Error: ${e.message}", Toast.LENGTH_SHORT).show()
                 }
             }
+            } // backupMutex
         }
+    }
+
+    private var lastAutoRestoreAt = 0L
+
+    /**
+     * Pulls new transactions made on your other device. Runs on every app start and when returning to the app
+     * (at most once per minute). It only ADDS entries that are missing here; it never deletes or edits anything.
+     */
+    fun autoRestoreOnOpen(context: Context) {
+        if (driveServiceHelper == null || _isDemoMode.value) return
+        val now = System.currentTimeMillis()
+        if (now - lastAutoRestoreAt < 60_000L) return
+        lastAutoRestoreAt = now
+        performCloudRestore(context, silent = true)
     }
 
     // 🟢 核心逻辑 1：从数据库读取数据 -> 生成 JSON 字符串
@@ -879,11 +897,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
      * APK (and legacy plaintext is accepted), so anyone could hand-craft one containing `is_lifetime_vip=true`.
      * VIP is therefore only restored from the Drive appDataFolder copy; files never grant entitlements.
      */
-    private suspend fun restoreFromJsonString(jsonString: String, context: Context, restoreVip: Boolean = false) {
+    private suspend fun restoreFromJsonString(jsonString: String, context: Context, restoreVip: Boolean = false, restorePrefs: Boolean = true) {
         val root = JSONObject(jsonString)
 
         // 1. 恢复偏好设置、VIP 身份及 AI 配置
-        if (root.has("preferences")) {
+        if (restorePrefs && root.has("preferences")) {
             val prefObj = root.getJSONObject("preferences")
             val editor = context.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE).edit()
 
