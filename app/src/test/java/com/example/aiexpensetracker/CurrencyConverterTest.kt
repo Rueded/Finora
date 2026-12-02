@@ -28,4 +28,17 @@ class CurrencyConverterTest {
         assertEquals(33.50, CurrencyConverter.convertToMyr(10.0, "S$", customRates), 0.001)
         assertEquals(90.00, CurrencyConverter.convertToMyr(20.0, "USD", customRates), 0.001)
     }
+
+    @Test
+    fun convertFromMyr_convertsUsingTargetRatesAndRounds() {
+        val customRates = mapOf(
+            "MYR" to 1.0,
+            "USD" to 4.50,
+            "SGD" to 3.30
+        )
+        assertEquals(100.00, CurrencyConverter.convertFromMyr(100.0, "MYR", customRates), 0.001)
+        assertEquals(20.00, CurrencyConverter.convertFromMyr(90.0, "USD", customRates), 0.001)
+        assertEquals(10.00, CurrencyConverter.convertFromMyr(33.0, "SGD", customRates), 0.001)
+        assertEquals(-10.00, CurrencyConverter.convertFromMyr(-45.0, "USD", customRates), 0.001)
+    }
 }

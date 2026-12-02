@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.EventAvailable
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -117,6 +118,14 @@ fun PlanTab(
         selectedCal.getActualMaximum(Calendar.DAY_OF_MONTH).coerceAtLeast(1)
     }
     val dailySafeToSpend = remainingBudget / daysRemaining
+    val upcomingBills = remember(subscriptions) {
+        HomeViewModel.computeUpcomingSubscriptions(
+            subscriptions = subscriptions,
+            todayDayOfMonth = realCal.get(Calendar.DAY_OF_MONTH),
+            daysInCurrentMonth = realCal.getActualMaximum(Calendar.DAY_OF_MONTH),
+            windowDays = 7
+        )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -294,6 +303,80 @@ fun PlanTab(
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+        }
+
+        // Proactive Next-7-Days Upcoming Subscriptions Strip
+        if (upcomingBills.isNotEmpty()) {
+            item {
+                val upcomingTotal = remember(upcomingBills) { upcomingBills.sumOf { it.subscription.amount } }
+                FinoraCard(
+                    onClick = onOpenSubscriptions,
+                    containerColor = semantics.champagneContainer,
+                    borderColor = semantics.champagne.copy(alpha = 0.35f),
+                    contentPadding = PaddingValues(14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Outlined.EventAvailable,
+                                contentDescription = null,
+                                tint = semantics.champagne,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isZh) "未来 7 天待扣款 (${upcomingBills.size})" else "Due Soon · Next 7 Days (${upcomingBills.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = semantics.champagne
+                            )
+                        }
+                        Text(
+                            text = "RM ${formatCurrency(upcomingTotal)}",
+                            style = FinoraNumericStyles.row,
+                            color = semantics.champagne
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        upcomingBills.take(4).forEach { item ->
+                            val sub = item.subscription
+                            val dueTag = when (item.daysUntilDue) {
+                                0 -> if (isZh) "今天扣款" else "Today"
+                                1 -> if (isZh) "明天扣款" else "Tomorrow"
+                                else -> if (isZh) "${item.daysUntilDue} 天后 · 每月 ${sub.billingDate} 日" else "In ${item.daysUntilDue}d · Day ${sub.billingDate}"
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = sub.merchant,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = "$dueTag · ${sub.accountName}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = "RM ${formatCurrency(sub.amount)}",
+                                    style = FinoraNumericStyles.row,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

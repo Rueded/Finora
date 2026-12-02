@@ -91,6 +91,11 @@
         </receiver>
 
         <receiver
+            android:name=".service.SubscriptionReminderReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
+        <receiver
             android:name=".widget.FinoraWidgetProvider"
             android:exported="true">
             <intent-filter>

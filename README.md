@@ -4,7 +4,7 @@
 
 <br/>
 
-[![Version](https://img.shields.io/badge/version-7.0.0-C69D52?style=for-the-badge&labelColor=121215)](./CHANGELOG_v7.0.md)
+[![Version](https://img.shields.io/badge/version-7.0.5-C69D52?style=for-the-badge&labelColor=121215)](./CHANGELOG_v7.0.md)
 [![Platform](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white&labelColor=121215)](#getting-started)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white&labelColor=121215)](https://kotlinlang.org/)
 [![Gemini](https://img.shields.io/badge/AI-Gemini-8E75FF?style=for-the-badge&logo=googlegemini&logoColor=white&labelColor=121215)](https://ai.google.dev/)

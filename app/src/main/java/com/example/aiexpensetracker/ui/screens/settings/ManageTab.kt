@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -42,12 +43,14 @@ import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,6 +64,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,6 +88,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.aiexpensetracker.R
 import com.example.aiexpensetracker.service.NotificationListener
+import com.example.aiexpensetracker.service.SubscriptionReminderReceiver
 import com.example.aiexpensetracker.ui.AppScreen
 import com.example.aiexpensetracker.ui.components.FinoraCard
 import com.example.aiexpensetracker.ui.components.FinoraSectionHeader
@@ -119,7 +125,15 @@ fun ManageTab(
 
     var currentPersona by remember { mutableStateOf(viewModel.getAiPersona(context)) }
     var appLockEnabled by remember { mutableStateOf(prefs.getBoolean("app_lock_enabled", true)) }
+    var privacyScreenEnabled by remember { mutableStateOf(prefs.getBoolean("privacy_screen_enabled", false)) }
+    var billReminderEnabled by remember { mutableStateOf(prefs.getBoolean("bill_reminder_enabled", true)) }
     val googleAccount = remember(viewModel.driveServiceHelper) { GoogleSignIn.getLastSignedInAccount(context) }
+    val isCloudSyncing by viewModel.isCloudSyncing.collectAsState()
+    val lastCloudSyncAt by viewModel.lastCloudSyncAt.collectAsState()
+    var orphanedCacheStats by remember { mutableStateOf(0 to 0L) }
+    LaunchedEffect(Unit) {
+        orphanedCacheStats = viewModel.getOrphanedReceiptsStats(context)
+    }
 
     var showPersonaDialog by remember { mutableStateOf(false) }
     var showAiEngineDialog by remember { mutableStateOf(false) }
@@ -330,6 +344,53 @@ fun ManageTab(
                     }
                     HorizontalDivider(color = semantics.hairline)
                     Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(if (isZh) "隐私防窥屏" else "Privacy Screen Shield", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = if (isZh) "隐藏多任务后台缩略图并阻止截屏录屏" else "Blur app switcher preview & block screenshots",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = privacyScreenEnabled,
+                            onCheckedChange = { enabled ->
+                                privacyScreenEnabled = enabled
+                                prefs.edit().putBoolean("privacy_screen_enabled", enabled).apply()
+                            }
+                        )
+                    }
+                    HorizontalDivider(color = semantics.hairline)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(if (isZh) "订阅扣款本地提醒" else "Upcoming Bill Reminders", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = if (isZh) "每日检查今日/明日即将自动扣款的订阅并推送" else "Daily check for subscriptions due today or tomorrow",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = billReminderEnabled,
+                            onCheckedChange = { enabled ->
+                                billReminderEnabled = enabled
+                                prefs.edit().putBoolean(SubscriptionReminderReceiver.KEY_BILL_REMINDER_ENABLED, enabled).apply()
+                                if (enabled) {
+                                    SubscriptionReminderReceiver.scheduleDailyReminder(context)
+                                } else {
+                                    SubscriptionReminderReceiver.cancelDailyReminder(context)
+                                }
+                            }
+                        )
+                    }
+                    HorizontalDivider(color = semantics.hairline)
+                    Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -382,20 +443,64 @@ fun ManageTab(
                             Text(stringResource(R.string.cloud_connect_btn))
                         }
                     } else {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.CloudDone, null, tint = semantics.income, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Column {
-                                Text(stringResource(R.string.cloud_connected_msg), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                googleAccount?.email?.let { email ->
-                                    Text(email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val syncStatusLabel = remember(lastCloudSyncAt, isCloudSyncing, isZh) {
+                            when {
+                                isCloudSyncing -> if (isZh) "正在与 Google Drive 双向同步..." else "Syncing with Google Drive..."
+                                lastCloudSyncAt > 0L -> {
+                                    val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+                                    if (isZh) "最近同步 ${fmt.format(Date(lastCloudSyncAt))} · 打开与切回自动同步"
+                                    else "Last synced ${fmt.format(Date(lastCloudSyncAt))} · Auto-syncs on resume"
+                                }
+                                else -> if (isZh) "打开或切回 App 时自动双向合并" else "Auto-syncs across devices on launch & resume"
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                if (isCloudSyncing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(Icons.Outlined.CloudDone, null, tint = semantics.income, modifier = Modifier.size(18.dp))
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(stringResource(R.string.cloud_connected_msg), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    googleAccount?.email?.let { email ->
+                                        Text(email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Text(
+                                        syncStatusLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }
                         Spacer(Modifier.height(12.dp))
+                        Button(
+                            onClick = { viewModel.syncCloudNow(context) },
+                            enabled = !isCloudSyncing,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Outlined.Sync, null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isZh) "立即双向同步" else "Sync Now")
+                        }
+                        Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedButton(
                                 onClick = { viewModel.performCloudBackup(context, showToast = true) },
+                                enabled = !isCloudSyncing,
                                 shape = RoundedCornerShape(12.dp),
                                 border = BorderStroke(1.dp, semantics.hairline),
                                 modifier = Modifier.weight(1f)
@@ -404,9 +509,11 @@ fun ManageTab(
                                 Spacer(Modifier.width(6.dp))
                                 Text(stringResource(R.string.cloud_backup_short))
                             }
-                            Button(
+                            OutlinedButton(
                                 onClick = { viewModel.performCloudRestore(context) },
+                                enabled = !isCloudSyncing,
                                 shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, semantics.hairline),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(Icons.Outlined.ArrowDownward, null, modifier = Modifier.size(16.dp))
@@ -442,6 +549,23 @@ fun ManageTab(
                         icon = Icons.Outlined.FolderOpen,
                         title = if (isZh) "从本地文件恢复数据" else "Restore from Local File",
                         onClick = onRestoreLocal
+                    )
+                    HorizontalDivider(color = semantics.hairline)
+                    val (orphanedCount, orphanedBytes) = orphanedCacheStats
+                    val orphanedMb = String.format(Locale.US, "%.2f", orphanedBytes / (1024.0 * 1024.0))
+                    SettingsNavRow(
+                        icon = Icons.Outlined.CleaningServices,
+                        title = if (isZh) "清理无效收据缓存" else "Clean Orphaned Receipt Cache",
+                        subtitle = if (orphanedCount == 0) {
+                            if (isZh) "空间已清洁 · 0 个残留附件" else "Clean · No orphaned attachments"
+                        } else {
+                            if (isZh) "发现 $orphanedCount 个未关联收据 · 可释放 $orphanedMb MB" else "$orphanedCount unlinked receipts · $orphanedMb MB reclaimable"
+                        },
+                        onClick = {
+                            viewModel.cleanupOrphanedReceipts(context) { _, _ ->
+                                orphanedCacheStats = 0 to 0L
+                            }
+                        }
                     )
                 }
             }

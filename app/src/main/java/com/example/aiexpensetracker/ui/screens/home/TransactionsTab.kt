@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.Repeat
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -82,7 +83,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -125,6 +128,7 @@ fun TransactionsTab(
     onConfirmSubscription: (SubscriptionSuggestion) -> Unit
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val semantics = LocalFinoraColors.current
     val isZh = Locale.getDefault().language == "zh"
@@ -166,6 +170,7 @@ fun TransactionsTab(
     var claimOnlyFilter by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var showBatchCategoryDialog by remember { mutableStateOf(false) }
+    var claimToSettle by remember { mutableStateOf<ExpenseEntity?>(null) }
     LaunchedEffect(currentMonthMillis, isCalendarView) { selectedDay = null }
 
     val latestExpense = expenses.firstOrNull()
@@ -516,6 +521,42 @@ fun TransactionsTab(
                 "TRANSFER" to stringResource(R.string.type_trans)
             )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val hasActiveFilter = typeFilter != null || categoryFilter != null || claimOnlyFilter || accountFilter != null
+                if (hasActiveFilter) {
+                    item(key = "reset_filters_chip") {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    typeFilter = null
+                                    claimOnlyFilter = false
+                                    viewModel.setCategoryFilter(null)
+                                    viewModel.setAccountFilter(null)
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Outlined.RestartAlt,
+                                    contentDescription = "Reset filters",
+                                    modifier = Modifier.size(14.dp),
+                                    tint = MaterialTheme.colorScheme.secondary
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = if (isZh) "重置筛选" else "Reset",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                            }
+                        }
+                    }
+                }
                 items(typeChips) { (key, label) ->
                     val selected = typeFilter == key
                     Surface(
@@ -897,7 +938,13 @@ fun TransactionsTab(
                                     expense = expense,
                                     isBalanceVisible = isBalanceVisible,
                                     isSelected = isRowSelected,
-                                    onSettleClaim = { viewModel.settleExpenseClaim(it) },
+                                    onSettleClaim = { target ->
+                                        if (target.claimStatus == 1) {
+                                            claimToSettle = target
+                                        } else {
+                                            viewModel.settleExpenseClaim(target)
+                                        }
+                                    },
                                     onClick = {
                                         if (inSelectionMode) {
                                             selectedIds = if (isRowSelected) selectedIds - expense.id else selectedIds + expense.id
@@ -907,6 +954,7 @@ fun TransactionsTab(
                                         }
                                     },
                                     onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         selectedIds = if (isRowSelected) selectedIds - expense.id else selectedIds + expense.id
                                     }
                                 )
@@ -916,6 +964,43 @@ fun TransactionsTab(
                 }
             }
         }
+    }
+
+    claimToSettle?.let { target ->
+        AlertDialog(
+            onDismissRequest = { claimToSettle = null },
+            title = { Text(if (isZh) "结算报销单" else "Settle Reimbursement") },
+            text = {
+                Text(
+                    if (isZh) {
+                        "${target.merchant} · RM ${formatCurrency(target.amount)}\n是否同时在「${target.accountName}」记录一笔回款收入？"
+                    } else {
+                        "${target.merchant} · RM ${formatCurrency(target.amount)}\nAlso log a matching reimbursement income into \"${target.accountName}\"?"
+                    }
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.settleExpenseClaim(target, recordReimbursementIncome = true)
+                    claimToSettle = null
+                }) {
+                    Text(if (isZh) "结算并记入回款" else "Settle + Log Income")
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { claimToSettle = null }) {
+                        Text(stringResource(R.string.btn_cancel))
+                    }
+                    TextButton(onClick = {
+                        viewModel.settleExpenseClaim(target, recordReimbursementIncome = false)
+                        claimToSettle = null
+                    }) {
+                        Text(if (isZh) "仅标为已结" else "Mark Only")
+                    }
+                }
+            }
+        )
     }
 
     if (showBatchCategoryDialog && selectedIds.isNotEmpty()) {

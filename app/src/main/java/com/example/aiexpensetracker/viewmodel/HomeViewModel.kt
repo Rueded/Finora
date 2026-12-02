@@ -93,6 +93,13 @@ data class MonthlyTrend(
     val totalAmount: Float
 )
 
+data class NetCashflowMonth(
+    val monthLabel: String,
+    val income: Double,
+    val expense: Double,
+    val net: Double
+)
+
 data class BreakdownItem(
     val name: String,
     val price: String,
@@ -221,6 +228,53 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private var autoBackupJob: Job? = null
     private val checkedSubExpenseIds = mutableSetOf<Int>()
 
+    private val _isCloudSyncing = MutableStateFlow(false)
+    val isCloudSyncing = _isCloudSyncing.asStateFlow()
+
+    private val _lastCloudSyncAt = MutableStateFlow(
+        application.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
+            .getLong("last_cloud_sync_ms", 0L)
+    )
+    val lastCloudSyncAt = _lastCloudSyncAt.asStateFlow()
+
+    private fun markCloudSynced(context: Context) {
+        val now = System.currentTimeMillis()
+        _lastCloudSyncAt.value = now
+        context.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putLong("last_cloud_sync_ms", now)
+            .apply()
+    }
+
+    private fun getTombstones(context: Context): MutableMap<String, Long> {
+        val raw = context.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
+            .getString("deleted_tx_tombstones_json", null)
+        return parseTombstoneMap(raw)
+    }
+
+    private fun saveTombstones(context: Context, map: Map<String, Long>) {
+        context.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putString("deleted_tx_tombstones_json", serializeTombstoneMap(map))
+            .apply()
+    }
+
+    private fun recordDeletedTombstones(context: Context, expenses: List<ExpenseEntity>) {
+        if (expenses.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val map = getTombstones(context)
+        expenses.forEach { map[expenseSignature(it.timestamp, it.amount, it.merchant)] = now }
+        saveTombstones(context, map)
+    }
+
+    private fun removeDeletedTombstone(context: Context, expense: ExpenseEntity) {
+        val sig = expenseSignature(expense.timestamp, expense.amount, expense.merchant)
+        val map = getTombstones(context)
+        if (map.remove(sig) != null) {
+            saveTombstones(context, map)
+        }
+    }
+
     private val _currencyRates = MutableStateFlow(CurrencyConverter.getCachedRates(application))
     val currencyRates = _currencyRates.asStateFlow()
 
@@ -267,6 +321,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _monthlyTrend = MutableStateFlow<List<MonthlyTrend>>(emptyList())
     val monthlyTrend: StateFlow<List<MonthlyTrend>> = _monthlyTrend
+
+    val netCashflowTrend: Flow<List<NetCashflowMonth>> = _rawExpenses.map { list ->
+        computeNetCashflowTrend(list, System.currentTimeMillis())
+    }
 
     var driveServiceHelper: DriveServiceHelper? = null
 
@@ -612,10 +670,6 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             Log.d("Drive", "Helper initialized successfully")
             autoRestoreOnOpen(context)
 
-            // 5. 🟢 登录成功后，立刻尝试一次自动备份
-            //performCloudBackup(context)
-            Toast.makeText(context, "Drive Connected. Please choose Backup or Restore.", Toast.LENGTH_LONG).show()
-
         } catch (e: Exception) {
             e.printStackTrace()
             Toast.makeText(context, "Drive Init Failed: ${e.message}", Toast.LENGTH_LONG).show()
@@ -631,8 +685,141 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // 🟢 1. 云端备份 (ZIP 版：包含图片 + 加密数据，Mutex 防并发写损坏)
+    /**
+     * Pulls and merges the remote Drive backup under [backupMutex].
+     * Returns newly added expense count (>= 0), -1 if no remote backup exists, or -2 on error.
+     */
+    private suspend fun pullAndMergeFromCloudLocked(
+        context: Context,
+        restoreVip: Boolean,
+        restorePrefs: Boolean,
+        showProgressToast: Boolean = false
+    ): Int {
+        val helper = driveServiceHelper ?: return -2
+        val fileId = helper.searchFile("expense_backup.zip") ?: return -1
+        val tempZip = java.io.File(context.cacheDir, "restore_temp.zip")
+        return try {
+            val success = helper.downloadZipFile(tempZip, fileId)
+            if (success != true) {
+                -2
+            } else {
+                if (showProgressToast) {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "📦 Unzipping & Restoring...", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                val encryptedJson = ZipUtils.unzipData(context, tempZip)
+                if (encryptedJson.isNullOrEmpty()) {
+                    -2
+                } else {
+                    val plainJson = EncryptionHelper.decrypt(encryptedJson)
+                    if (plainJson.isNotEmpty() && plainJson.trim().startsWith("{")) {
+                        val added = restoreFromJsonString(
+                            plainJson,
+                            context,
+                            restoreVip = restoreVip,
+                            restorePrefs = restorePrefs
+                        )
+                        // Download any missing receipt images stored incrementally on Drive
+                        val missingLocalImages = realExpensesFlow.first()
+                            .mapNotNull { it.imagePath }
+                            .map { java.io.File(context.filesDir, java.io.File(it).name) }
+                            .distinctBy { it.name }
+                            .filter { !it.exists() }
+                        if (missingLocalImages.isNotEmpty()) {
+                            val remoteFiles = helper.listAppDataFiles()
+                            if (remoteFiles != null) {
+                                missingLocalImages.forEach { target ->
+                                    remoteFiles[target.name]?.let { remoteId ->
+                                        helper.downloadZipFile(target, remoteId)
+                                    }
+                                }
+                            }
+                        }
+                        markCloudSynced(context)
+                        added
+                    } else {
+                        -3
+                    }
+                }
+            }
+        } finally {
+            if (tempZip.exists()) tempZip.delete()
+        }
+    }
+
+    /** Generates encrypted zip backup and incrementally uploads only new receipt images + JSON index. */
+    private suspend fun pushBackupToCloudLocked(context: Context): String? {
+        val helper = driveServiceHelper ?: return null
+        val plainJson = generateBackupJsonString(context)
+        val encryptedJson = EncryptionHelper.encrypt(plainJson)
+        val allExpenses = realExpensesFlow.first()
+        val imagePaths = allExpenses.mapNotNull { it.imagePath }.distinct()
+        val zipFile = java.io.File(context.cacheDir, "temp_backup.zip")
+        return try {
+            val remoteFiles = helper.listAppDataFiles()
+            val imagesForZip = if (remoteFiles != null) {
+                var allImagesUploaded = true
+                for (path in imagePaths) {
+                    val file = java.io.File(path)
+                    if (file.exists() && file.name !in remoteFiles) {
+                        if (helper.uploadMediaFile(file) == null) {
+                            allImagesUploaded = false
+                        }
+                    }
+                }
+                if (allImagesUploaded) emptyList() else imagePaths
+            } else {
+                imagePaths
+            }
+            ZipUtils.zipData(context, encryptedJson, imagesForZip, zipFile)
+            val uploadedFileId = helper.uploadZipFile(zipFile)
+            if (uploadedFileId != null) markCloudSynced(context)
+            uploadedFileId
+        } finally {
+            if (zipFile.exists()) zipFile.delete()
+        }
+    }
+
+    suspend fun getOrphanedReceiptsStats(context: Context): Pair<Int, Long> = withContext(Dispatchers.IO) {
+        val dirFiles = context.filesDir.listFiles()?.toList() ?: emptyList()
+        val referenced = realExpensesFlow.first().map { it.imagePath }
+        val orphanedNames = findOrphanedReceiptFileNames(dirFiles.map { it.name }, referenced).toSet()
+        val targets = dirFiles.filter { it.name in orphanedNames }
+        targets.size to targets.sumOf { it.length() }
+    }
+
+    fun cleanupOrphanedReceipts(context: Context, onComplete: (Int, Long) -> Unit = { _, _ -> }) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val dirFiles = context.filesDir.listFiles()?.toList() ?: emptyList()
+            val referenced = realExpensesFlow.first().map { it.imagePath }
+            val orphanedNames = findOrphanedReceiptFileNames(dirFiles.map { it.name }, referenced).toSet()
+            var removedCount = 0
+            var freedBytes = 0L
+            dirFiles.filter { it.name in orphanedNames }.forEach { f ->
+                val len = f.length()
+                if (f.delete()) {
+                    removedCount++
+                    freedBytes += len
+                }
+            }
+            withContext(Dispatchers.Main) {
+                val isZh = Locale.getDefault().language == "zh"
+                val mb = String.format(Locale.US, "%.2f", freedBytes / (1024.0 * 1024.0))
+                val msg = if (removedCount == 0) {
+                    if (isZh) "暂无孤儿收据附件需要清理" else "No orphaned receipt attachments found"
+                } else {
+                    if (isZh) "已清理 $removedCount 个无效收据，释放 $mb MB" else "Cleaned $removedCount attachments ($mb MB freed)"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                onComplete(removedCount, freedBytes)
+            }
+        }
+    }
+
+    // 🟢 1. 云端备份 (Pull-Merge-Push：先合并远端新账单与删除记录再上传，防双设备互相覆盖)
     fun performCloudBackup(context: Context, showToast: Boolean = false) {
+        if (_isDemoMode.value) return
         viewModelScope.launch(Dispatchers.IO) {
             if (driveServiceHelper == null) {
                 if (showToast) {
@@ -644,17 +831,15 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             backupMutex.withLock {
+                _isCloudSyncing.value = true
                 try {
-                    val plainJson = generateBackupJsonString(context)
-                    val encryptedJson = EncryptionHelper.encrypt(plainJson)
-                    val allExpenses = realExpensesFlow.first()
-                    val imagePaths = allExpenses.mapNotNull { it.imagePath }
-                    val zipFile = java.io.File(context.cacheDir, "temp_backup.zip")
-
-                    ZipUtils.zipData(context, encryptedJson, imagePaths, zipFile)
-                    val uploadedFileId = driveServiceHelper?.uploadZipFile(zipFile)
-                    if (zipFile.exists()) zipFile.delete()
-
+                    // Pull remote changes first so Device B never clobbers Device A's newer records
+                    pullAndMergeFromCloudLocked(
+                        context = context,
+                        restoreVip = false,
+                        restorePrefs = false
+                    )
+                    val uploadedFileId = pushBackupToCloudLocked(context)
                     if (uploadedFileId == null) {
                         withContext(Dispatchers.Main) {
                             val reason = driveServiceHelper?.lastError ?: "Unknown"
@@ -679,13 +864,16 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                             Toast.makeText(context, "Backup Failed: ${e.message}", Toast.LENGTH_LONG).show()
                         }
                     }
+                } finally {
+                    _isCloudSyncing.value = false
                 }
             }
         }
     }
 
-    // 🟢 2. 云端恢复 (ZIP 版：解压图片 + 解密数据)
+    // 🟢 2. 云端恢复 (ZIP 版：解压图片 + 解密数据 + 智能合并)
     fun performCloudRestore(context: Context, silent: Boolean = false) {
+        if (_isDemoMode.value) return
         viewModelScope.launch(Dispatchers.IO) {
             if (driveServiceHelper == null) {
                 if (!silent) withContext(Dispatchers.Main) {
@@ -695,96 +883,121 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
             // Held for the whole restore so an auto-backup can never upload stale local data in the middle of it.
             backupMutex.withLock {
-            try {
-                if (!silent) withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "🔍 Searching backup...", Toast.LENGTH_SHORT).show()
-                }
-
-                // A. 搜索 ZIP 文件 (注意后缀是 .zip)
-                val fileId = driveServiceHelper?.searchFile("expense_backup.zip")
-
-                if (fileId == null) {
-                    // 🟢 修复：区分"确实没有备份"和"搜索过程本身出错了"这两种情况，
-                    // 之前不管是哪种都显示同一句"No backup found"，出了问题也不知道往哪查。
-                    val err = driveServiceHelper?.lastError
+                _isCloudSyncing.value = true
+                try {
                     if (!silent) withContext(Dispatchers.Main) {
-                        val msg = if (err != null) {
-                            context.getString(R.string.restore_search_failed, err)
-                        } else {
-                            context.getString(R.string.restore_no_backup_found)
-                        }
-                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                    }
-                    return@launch
-                }
-
-                // B. 下载 ZIP 到临时文件
-                val tempZip = java.io.File(context.cacheDir, "restore_temp.zip")
-                val success = driveServiceHelper?.downloadZipFile(tempZip, fileId)
-
-                if (success == true) {
-                    if (!silent) withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "📦 Unzipping & Restoring...", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "🔍 Searching backup...", Toast.LENGTH_SHORT).show()
                     }
 
-                    // C. 解压！(图片会自动回到 files 目录)
-                    // 返回值是那个加密的 JSON 字符串
-                    val encryptedJson = ZipUtils.unzipData(context, tempZip)
-
-                    if (!encryptedJson.isNullOrEmpty()) {
-                        // D. 解密
-                        val plainJson = EncryptionHelper.decrypt(encryptedJson)
-
-                        if (plainJson.isNotEmpty() && plainJson.trim().startsWith("{")) {
-                            // E. 恢复数据库
-                            // Silent (automatic) restore only merges ledger data; settings/budgets/API key are left alone.
-                            restoreFromJsonString(plainJson, context, restoreVip = !silent, restorePrefs = !silent)
-
-                            withContext(Dispatchers.Main) {
-                                refreshBudgets()
-                                if (!silent) Toast.makeText(context, "✅ Full Restore Complete!", Toast.LENGTH_LONG).show()
+                    when (val result = pullAndMergeFromCloudLocked(
+                        context = context,
+                        restoreVip = !silent,
+                        restorePrefs = !silent,
+                        showProgressToast = !silent
+                    )) {
+                        -1 -> {
+                            val err = driveServiceHelper?.lastError
+                            if (!silent) withContext(Dispatchers.Main) {
+                                val msg = if (err != null) {
+                                    context.getString(R.string.restore_search_failed, err)
+                                } else {
+                                    context.getString(R.string.restore_no_backup_found)
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                             }
-                        } else if (!silent) {
-                            withContext(Dispatchers.Main) {
-                                Toast.makeText(context, "❌ Decryption Failed.", Toast.LENGTH_LONG).show()
+                        }
+                        -2 -> if (!silent) withContext(Dispatchers.Main) {
+                            val reason = driveServiceHelper?.lastError
+                            Toast.makeText(
+                                context,
+                                if (reason != null) context.getString(R.string.restore_download_failed, reason)
+                                else "❌ Download Failed.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                        -3 -> if (!silent) withContext(Dispatchers.Main) {
+                            Toast.makeText(context, "❌ Decryption Failed.", Toast.LENGTH_LONG).show()
+                        }
+                        else -> withContext(Dispatchers.Main) {
+                            refreshBudgets()
+                            if (!silent) {
+                                Toast.makeText(context, "✅ Full Restore Complete!", Toast.LENGTH_LONG).show()
+                            } else if (result > 0) {
+                                val isZh = Locale.getDefault().language == "zh"
+                                Toast.makeText(
+                                    context,
+                                    if (isZh) "已同步远端 +$result 笔新账单" else "Synced +$result new transaction(s)",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             }
                         }
                     }
-                } else if (!silent) {
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    if (!silent) withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "Restore Error: ${e.message}", Toast.LENGTH_SHORT).show()
+                    }
+                } finally {
+                    _isCloudSyncing.value = false
+                }
+            } // backupMutex
+        }
+    }
+
+    /** Manual bidirectional sync: pulls remote changes first, merges locally, then pushes latest snapshot. */
+    fun syncCloudNow(context: Context) {
+        if (_isDemoMode.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (driveServiceHelper == null) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "Google Drive not connected!", Toast.LENGTH_LONG).show()
+                }
+                return@launch
+            }
+            backupMutex.withLock {
+                _isCloudSyncing.value = true
+                try {
+                    val pulled = pullAndMergeFromCloudLocked(
+                        context = context,
+                        restoreVip = false,
+                        restorePrefs = false
+                    )
+                    val uploaded = pushBackupToCloudLocked(context)
                     withContext(Dispatchers.Main) {
-                        val reason = driveServiceHelper?.lastError
-                        Toast.makeText(
-                            context,
-                            if (reason != null) context.getString(R.string.restore_download_failed, reason)
-                            else "❌ Download Failed.",
-                            Toast.LENGTH_LONG
-                        ).show()
+                        refreshBudgets()
+                        val isZh = Locale.getDefault().language == "zh"
+                        val msg = when {
+                            uploaded == null -> context.getString(
+                                R.string.backup_upload_failed,
+                                driveServiceHelper?.lastError ?: "Unknown"
+                            )
+                            pulled > 0 -> if (isZh) "双端同步完成：拉取 +$pulled 笔新账单" else "Synced: pulled +$pulled new, backup updated"
+                            else -> if (isZh) "云端同步完成，已是最新" else "Cloud sync complete, up to date"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     }
-                }
-
-                // 清理
-                if (tempZip.exists()) tempZip.delete()
-
-            } catch (e: Exception) {
-                e.printStackTrace()
-                if (!silent) withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "Restore Error: ${e.message}", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "Sync Error: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                } finally {
+                    _isCloudSyncing.value = false
                 }
             }
-            } // backupMutex
         }
     }
 
     private var lastAutoRestoreAt = 0L
 
     /**
-     * Pulls new transactions made on your other device. Runs on every app start and when returning to the app
-     * (at most once per minute). It only ADDS entries that are missing here; it never deletes or edits anything.
+     * Pulls new transactions (and tombstones) made on your other device. Runs on app start and resume
+     * (at most once every 15 seconds).
      */
     fun autoRestoreOnOpen(context: Context) {
         if (driveServiceHelper == null || _isDemoMode.value) return
         val now = System.currentTimeMillis()
-        if (now - lastAutoRestoreAt < 60_000L) return
+        if (now - lastAutoRestoreAt < 15_000L) return
         lastAutoRestoreAt = now
         performCloudRestore(context, silent = true)
     }
@@ -887,6 +1100,13 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
         root.put("preferences", prefObj)
 
+        // 6. 删除墓碑记录 (30天内删除过的交易签名，用于双端同步防复活)
+        val tombstonesObj = JSONObject()
+        getTombstones(context).forEach { (sig, deletedAt) ->
+            tombstonesObj.put(sig, deletedAt)
+        }
+        root.put("deleted_signatures", tombstonesObj)
+
         return root.toString(4) // 格式化导出
     }
 
@@ -897,7 +1117,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
      * APK (and legacy plaintext is accepted), so anyone could hand-craft one containing `is_lifetime_vip=true`.
      * VIP is therefore only restored from the Drive appDataFolder copy; files never grant entitlements.
      */
-    private suspend fun restoreFromJsonString(jsonString: String, context: Context, restoreVip: Boolean = false, restorePrefs: Boolean = true) {
+    private suspend fun restoreFromJsonString(
+        jsonString: String,
+        context: Context,
+        restoreVip: Boolean = false,
+        restorePrefs: Boolean = true
+    ): Int {
         val root = JSONObject(jsonString)
 
         // 1. 恢复偏好设置、VIP 身份及 AI 配置
@@ -943,32 +1168,63 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             editor.apply()
         }
 
-        // 2. 恢复账户
+        // 2. 恢复账户（并同步非零期初余额）
         if (root.has("accounts")) {
+            val existingAccountsByName = realAccountsFlow.first().associateBy { it.name }
             val arr = root.getJSONArray("accounts")
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 val n = o.getString("name")
-                if (accountDao.exists(n) == 0) {
-                    accountDao.insert(AccountEntity(name = n, initialBalance = o.optDouble("initialBalance", 0.0)))
+                val remoteInitBal = o.optDouble("initialBalance", 0.0)
+                val existingAcc = existingAccountsByName[n]
+                if (existingAcc == null) {
+                    accountDao.insert(AccountEntity(name = n, initialBalance = remoteInitBal))
+                } else if (existingAcc.initialBalance == 0.0 && remoteInitBal != 0.0) {
+                    accountDao.updateInitialBalance(n, remoteInitBal)
                 }
             }
         }
 
-        // 3. 恢复账目 (含图片路径修正 & 去重)
+        // 2.5 合并双端删除墓碑：远端删除的账单在本地也同步移除，并避免合并时被重新插入
+        val localTombstones = getTombstones(context)
+        val remoteTombstones = if (root.has("deleted_signatures")) {
+            parseTombstoneMap(root.optJSONObject("deleted_signatures")?.toString())
+        } else {
+            emptyMap()
+        }
+        val mergedTombstones = mergeTombstoneMaps(localTombstones, remoteTombstones)
+        saveTombstones(context, mergedTombstones)
+
+        var addedCount = 0
+
+        // 3. 恢复账目 (含图片路径修正、去重、墓碑删除与报销状态合并)
         if (root.has("expenses")) {
             val arr = root.getJSONArray("expenses")
             val currentExpenses = realExpensesFlow.first()
-            val existingSignatures = currentExpenses.map { "${it.timestamp}_${it.amount}_${it.merchant}" }.toHashSet()
+            if (remoteTombstones.isNotEmpty()) {
+                currentExpenses.forEach { localExp ->
+                    val sig = expenseSignature(localExp.timestamp, localExp.amount, localExp.merchant)
+                    if (sig in remoteTombstones) {
+                        expenseDao.delete(localExp)
+                    }
+                }
+            }
+            val existingBySignature = currentExpenses
+                .filterNot { expenseSignature(it.timestamp, it.amount, it.merchant) in mergedTombstones }
+                .associateBy { expenseSignature(it.timestamp, it.amount, it.merchant) }
+                .toMutableMap()
 
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 val ts = o.getLong("timestamp")
                 val amt = o.getDouble("amount")
                 val merch = o.getString("merchant")
-                val signature = "${ts}_${amt}_${merch}"
+                val signature = expenseSignature(ts, amt, merch)
+                if (signature in mergedTombstones) continue
 
-                if (!existingSignatures.contains(signature)) {
+                val remoteClaimStatus = o.optInt("claimStatus", 0)
+                val existing = existingBySignature[signature]
+                if (existing == null) {
                     val acc = o.getString("accountName")
                     if (accountDao.exists(acc) == 0) accountDao.insert(AccountEntity(name = acc))
 
@@ -980,7 +1236,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     val origAmt = if (o.has("originalAmount") && !o.isNull("originalAmount")) o.optDouble("originalAmount") else null
-                    expenseDao.insert(ExpenseEntity(
+                    val entity = ExpenseEntity(
                         amount = amt,
                         type = o.getString("type"),
                         merchant = merch,
@@ -993,10 +1249,16 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                         imagePath = imgPath,
                         currency = o.optString("currency", "MYR").ifBlank { "MYR" },
                         originalAmount = origAmt,
-                        claimStatus = o.optInt("claimStatus", 0),
+                        claimStatus = remoteClaimStatus,
                         recordSource = o.optString("recordSource", "IMPORT").ifBlank { "IMPORT" }
-                    ))
-                    existingSignatures.add(signature)
+                    )
+                    expenseDao.insert(entity)
+                    existingBySignature[signature] = entity
+                    addedCount++
+                } else if (remoteClaimStatus > existing.claimStatus) {
+                    val updated = existing.copy(claimStatus = remoteClaimStatus)
+                    expenseDao.update(updated)
+                    existingBySignature[signature] = updated
                 }
             }
         }
@@ -1048,6 +1310,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         refreshBudgets()
         calculateMonthlyTrend()
         FinoraWidgetProvider.requestUpdate(context)
+        return addedCount
     }
 
     init {
@@ -1603,6 +1866,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             if (accountDao.exists(it) == 0) accountDao.insert(AccountEntity(name = it))
         }
         val persistedId = if (finalExpense.id == 0) {
+            removeDeletedTombstone(getApplication(), finalExpense)
             expenseDao.insert(finalExpense).toInt()
         } else {
             expenseDao.update(finalExpense)
@@ -1664,6 +1928,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 _demoExpenses.value = cur.filterNot { it.id == expense.id }
                 return@launch
             }
+            recordDeletedTombstones(getApplication(), listOf(expense))
             expenseDao.delete(expense)
             refreshBudgets()
             generateSmartPrediction()
@@ -1681,6 +1946,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 _demoExpenses.value = cur.filterNot { it.id in ids }
                 return@launch
             }
+            recordDeletedTombstones(getApplication(), expenses)
             expenses.forEach { expenseDao.delete(it) }
             refreshBudgets()
             generateSmartPrediction()
@@ -1705,15 +1971,42 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun settleExpenseClaim(expense: ExpenseEntity) {
+    fun settleExpenseClaim(expense: ExpenseEntity, recordReimbursementIncome: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
             val nextStatus = if (expense.claimStatus == 2) 1 else 2
+            val isZh = Locale.getDefault().language == "zh"
+            val reimbursementEntry = if (nextStatus == 2 && recordReimbursementIncome && expense.amount > 0.0) {
+                ExpenseEntity(
+                    amount = expense.amount,
+                    type = "INCOME",
+                    merchant = if (isZh) "报销回款 · ${expense.merchant}" else "Reimbursement · ${expense.merchant}",
+                    category = "Other",
+                    timestamp = System.currentTimeMillis(),
+                    originalText = "Claim Settlement",
+                    note = if (isZh) "关联待报销账单 (${expense.merchant})" else "Settled claim (${expense.merchant})",
+                    accountName = expense.accountName,
+                    currency = expense.currency,
+                    originalAmount = expense.originalAmount,
+                    recordSource = "CLAIM_SETTLE"
+                )
+            } else null
+
             if (_isDemoMode.value) {
                 val cur = _demoExpenses.value ?: DemoDataProvider.getDemoExpenses()
-                _demoExpenses.value = cur.map { if (it.id == expense.id) it.copy(claimStatus = nextStatus) else it }
+                val updated = cur.map { if (it.id == expense.id) it.copy(claimStatus = nextStatus) else it }
+                _demoExpenses.value = if (reimbursementEntry != null) {
+                    val nextId = (updated.maxOfOrNull { it.id } ?: 9000) + 1
+                    listOf(reimbursementEntry.copy(id = nextId)) + updated
+                } else {
+                    updated
+                }
                 return@launch
             }
             expenseDao.update(expense.copy(claimStatus = nextStatus))
+            if (reimbursementEntry != null) {
+                expenseDao.insert(reimbursementEntry)
+            }
+            refreshBudgets()
             FinoraWidgetProvider.requestUpdate(getApplication())
             scheduleAutoBackup()
         }
@@ -2133,6 +2426,49 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        fun computeNetCashflowTrend(allExpenses: List<ExpenseEntity>, nowMillis: Long): List<NetCashflowMonth> {
+            val keyFmt = SimpleDateFormat("yyyy-MM", Locale.US)
+            val labelFmt = SimpleDateFormat("MMM", Locale.getDefault())
+            val bucketKeys = ArrayList<String>(6)
+            val bucketLabels = linkedMapOf<String, String>()
+            val incomeTotals = linkedMapOf<String, Double>()
+            val expenseTotals = linkedMapOf<String, Double>()
+
+            for (i in 5 downTo 0) {
+                val cal = Calendar.getInstance().apply {
+                    timeInMillis = nowMillis
+                    set(Calendar.DAY_OF_MONTH, 1)
+                    add(Calendar.MONTH, -i)
+                }
+                val key = keyFmt.format(cal.time)
+                bucketKeys.add(key)
+                bucketLabels[key] = labelFmt.format(cal.time)
+                incomeTotals[key] = 0.0
+                expenseTotals[key] = 0.0
+            }
+
+            allExpenses.forEach { exp ->
+                val key = keyFmt.format(Date(exp.timestamp))
+                if (incomeTotals.containsKey(key)) {
+                    when (exp.type) {
+                        "INCOME" -> incomeTotals[key] = (incomeTotals[key] ?: 0.0) + exp.amount
+                        "EXPENSE" -> expenseTotals[key] = (expenseTotals[key] ?: 0.0) + exp.amount
+                    }
+                }
+            }
+
+            return bucketKeys.map { key ->
+                val inc = incomeTotals[key] ?: 0.0
+                val exp = expenseTotals[key] ?: 0.0
+                NetCashflowMonth(
+                    monthLabel = bucketLabels[key] ?: key,
+                    income = inc,
+                    expense = exp,
+                    net = inc - exp
+                )
+            }
+        }
+
         fun computeMomDeltaPercent(
             allExpenses: List<ExpenseEntity>,
             monthMillis: Long,
@@ -2156,6 +2492,102 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (prevTotal <= 0.0) return null
             return ((curTotal - prevTotal) / prevTotal) * 100.0
+        }
+
+        const val TOMBSTONE_RETENTION_MS = 30L * 24 * 60 * 60 * 1000L
+
+        fun expenseSignature(timestamp: Long, amount: Double, merchant: String): String =
+            "${timestamp}_${amount}_${merchant}"
+
+        fun parseTombstoneMap(json: String?, nowMs: Long = System.currentTimeMillis()): MutableMap<String, Long> {
+            val result = mutableMapOf<String, Long>()
+            if (json.isNullOrBlank()) return result
+            val cutoff = nowMs - TOMBSTONE_RETENTION_MS
+            try {
+                val obj = JSONObject(json)
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val deletedAt = obj.optLong(key, 0L)
+                    if (key.isNotBlank() && deletedAt >= cutoff) {
+                        result[key] = deletedAt
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            return result
+        }
+
+        fun serializeTombstoneMap(map: Map<String, Long>, nowMs: Long = System.currentTimeMillis()): String {
+            val cutoff = nowMs - TOMBSTONE_RETENTION_MS
+            val obj = JSONObject()
+            map.forEach { (sig, deletedAt) ->
+                if (sig.isNotBlank() && deletedAt >= cutoff) {
+                    obj.put(sig, deletedAt)
+                }
+            }
+            return obj.toString()
+        }
+
+        fun mergeTombstoneMaps(
+            local: Map<String, Long>,
+            remote: Map<String, Long>,
+            nowMs: Long = System.currentTimeMillis()
+        ): Map<String, Long> {
+            val cutoff = nowMs - TOMBSTONE_RETENTION_MS
+            val merged = mutableMapOf<String, Long>()
+            (local.entries + remote.entries).forEach { (sig, deletedAt) ->
+                if (sig.isNotBlank() && deletedAt >= cutoff) {
+                    val prev = merged[sig]
+                    if (prev == null || deletedAt > prev) {
+                        merged[sig] = deletedAt
+                    }
+                }
+            }
+            return merged
+        }
+
+        data class UpcomingSubscriptionItem(
+            val subscription: SubscriptionEntity,
+            val daysUntilDue: Int
+        )
+
+        /** Computes active subscriptions whose billing day falls within [0..windowDays] from [todayDayOfMonth]. */
+        fun computeUpcomingSubscriptions(
+            subscriptions: List<SubscriptionEntity>,
+            todayDayOfMonth: Int,
+            daysInCurrentMonth: Int,
+            windowDays: Int = 7
+        ): List<UpcomingSubscriptionItem> {
+            if (daysInCurrentMonth <= 0) return emptyList()
+            return subscriptions.asSequence()
+                .filter { it.isActive }
+                .mapNotNull { sub ->
+                    val clampedTarget = sub.billingDate.coerceIn(1, daysInCurrentMonth)
+                    val delta = if (clampedTarget >= todayDayOfMonth) {
+                        clampedTarget - todayDayOfMonth
+                    } else {
+                        (daysInCurrentMonth - todayDayOfMonth) + clampedTarget
+                    }
+                    if (delta in 0..windowDays) UpcomingSubscriptionItem(sub, delta) else null
+                }
+                .sortedWith(compareBy<UpcomingSubscriptionItem> { it.daysUntilDue }.thenByDescending { it.subscription.amount })
+                .toList()
+        }
+
+        /** Finds orphaned local `receipt_*` files in filesDir that are no longer referenced by any expense row. */
+        fun findOrphanedReceiptFileNames(
+            filesDirNames: List<String>,
+            referencedImagePaths: List<String?>
+        ): List<String> {
+            val activeNames = referencedImagePaths.asSequence()
+                .filterNotNull()
+                .filter { it.isNotBlank() }
+                .map { java.io.File(it).name }
+                .toHashSet()
+            return filesDirNames.filter { name ->
+                name.startsWith("receipt_") && name !in activeNames
+            }
         }
     }
 

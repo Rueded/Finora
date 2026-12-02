@@ -1,3 +1,17 @@
+# Finora v7.0.5 — Two-Device Sync, Privacy & Flagship Polish
+
+### English
+- **Two-Device Google Drive Sync**: Pull-Merge-Push backup logic prevents devices from overwriting each other, 30-day deletion tombstones keep deleted entries removed across phones, auto-syncs silently on resume, and receipt attachments upload incrementally with local orphan cleanup.
+- **Privacy Shield & R8 Optimization**: Added `FLAG_SECURE` Privacy Screen toggle in Settings (blurs app switcher preview & blocks screenshots), enabled R8 minification & resource shrinking (Release APK reduced to `5.77 MB`), and added a daily local bill reminder notification for subscriptions due today or tomorrow.
+- **AA Split, Insights & Draft UX**: Fixed Add Expense sheet closing when dismissing the soft keyboard, added AA split (`My Share` / `Paid Full + Claim`) & reimbursement income settlement, added 7-day upcoming bills strip in Plan, filter reset & haptics, plus Global Multi-Currency Net Worth and 6-Month Net Cashflow chart in Insights.
+
+### 中文
+- **双设备无感云同步**：上传前自动先拉取合并（Pull-Merge-Push），新增 30 天删除墓碑防止已删账单复活，切回前台自动静默同步，支持收据附件增量上传与孤儿缓存清理。
+- **隐私安全与安装包瘦身**：设置新增「隐私防窥屏」（后台隐藏预览并禁止截屏），Release 开启 R8 代码混淆与资源压缩（APK 缩减至 `5.77 MB`），新增每日订阅扣款本地提醒通知。
+- **AA 分账、净现金流与交互打磨**：修复收起键盘连带关闭记账弹窗的问题，支持 AA 多人分摊与报销回款一键入账，预算页增加未来 7 天待扣款卡片，统计页新增多币种总净资产折算与 6 个月净现金流柱状图。
+
+---
+
 # Finora v7.0.3 — VIP Server Edition & Forced Update
 
 - **VIP is now server-side**: entitlements live in Firebase (`entitlements/<uid>/grants`) and are bound to the user's Google account. Reinstalling or switching phones restores VIP after signing in with the same Google account. A local cache can only be upgraded by the server, never downgraded, so existing VIP users keep their access.

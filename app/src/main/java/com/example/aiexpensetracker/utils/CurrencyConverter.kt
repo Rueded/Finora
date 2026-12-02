@@ -89,6 +89,17 @@ object CurrencyConverter {
         return ratesToMyr[code] ?: DEFAULT_RATES_TO_MYR[code] ?: 1.0
     }
 
+    fun convertFromMyr(
+        myrAmount: Double,
+        targetCurrency: String,
+        ratesToMyr: Map<String, Double> = DEFAULT_RATES_TO_MYR
+    ): Double {
+        val code = normalizeCurrency(targetCurrency)
+        if (code == "MYR") return ((myrAmount * 100.0).roundToLong()) / 100.0
+        val rate = getRateToMyr(code, ratesToMyr).takeIf { it > 0.0 } ?: 1.0
+        return (((myrAmount / rate) * 100.0).roundToLong()) / 100.0
+    }
+
     fun getCachedRates(context: Context): Map<String, Double> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val rawJson = prefs.getString(KEY_RATES_JSON, null) ?: return DEFAULT_RATES_TO_MYR

@@ -53,7 +53,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -304,6 +306,7 @@ fun Modifier.swipeMonthNavigation(
     if (!enabled) return@composed this
     val currentPrev = androidx.compose.runtime.rememberUpdatedState(onPrevMonth)
     val currentNext = androidx.compose.runtime.rememberUpdatedState(onNextMonth)
+    val haptic = LocalHapticFeedback.current
     pointerInput(enabled) {
         var totalDx = 0f
         var triggered = false
@@ -325,9 +328,11 @@ fun Modifier.swipeMonthNavigation(
                 if (!triggered) {
                     if (totalDx > 96f) {
                         triggered = true
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         currentPrev.value()
                     } else if (totalDx < -96f) {
                         triggered = true
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         currentNext.value()
                     }
                 }

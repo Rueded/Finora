@@ -20,6 +20,7 @@ class BootReceiver : BroadcastReceiver() {
         ) {
 
             Log.d("BootReceiver", "🚀 触发自启逻辑: $action")
+            SubscriptionReminderReceiver.scheduleDailyReminder(context)
 
             val prefs = context.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
             val isEnabled = prefs.getBoolean("tracking_enabled", true)

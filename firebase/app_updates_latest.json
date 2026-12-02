@@ -1,0 +1,8 @@
+{
+  "versionCode": 29,
+  "versionName": "7.0.5",
+  "changelog": "✨ Finora v7.0.5 更新日志 / Release Notes\n\n• 双设备 Google Drive 双向增量同步与删除墓碑（切回自动合并，防互相覆盖）\n• 新增隐私防窥屏（防截屏与后台模糊）、每日订阅扣款本地提醒\n• 新增 AA 多人均摊、报销结算自动记入回款收入\n• 统计页新增总净资产多币种折算与 6 个月净现金流图\n• 修复收起键盘误关记账弹窗，并开启 Release R8 瘦身压缩\n\n• Two-device Pull-Merge-Push Drive sync with deletion tombstones & incremental receipts\n• Privacy Screen Shield (FLAG_SECURE), R8 shrinking & daily bill reminders\n• AA bill split, reimbursement income settlement & 7-day upcoming bills strip\n• Multi-currency Global Net Worth & 6-month Net Cashflow chart in Insights\n• Fixed keyboard-hide dismissing Add Expense sheet",
+  "downloadUrl": "PASTE_YOUR_APK_DOWNLOAD_URL_HERE",
+  "minVersionCode": 28,
+  "force": false
+}

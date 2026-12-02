@@ -1,5 +1,6 @@
 package com.example.aiexpensetracker.ui.screens.insights
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,7 +36,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,7 +61,9 @@ import com.example.aiexpensetracker.ui.components.formatCurrency
 import com.example.aiexpensetracker.ui.components.swipeMonthNavigation
 import com.example.aiexpensetracker.ui.theme.FinoraNumericStyles
 import com.example.aiexpensetracker.ui.theme.LocalFinoraColors
+import com.example.aiexpensetracker.utils.CurrencyConverter
 import com.example.aiexpensetracker.viewmodel.HomeViewModel
+import kotlin.math.abs
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -78,6 +83,10 @@ fun InsightsTab(
     val currentMonthMillis by viewModel.currentMonth.collectAsState()
     val totalAmount = remember(stats) { stats.sumOf { it.totalAmount } }
     val monthlyTrend by viewModel.monthlyTrend.collectAsState()
+    val netCashflowTrend by viewModel.netCashflowTrend.collectAsState(initial = emptyList())
+    val totalNetBalance by viewModel.totalNetBalance.collectAsState(initial = 0.0)
+    val currencyRates by viewModel.currencyRates.collectAsState()
+    var previewCurrency by remember { mutableStateOf("USD") }
     val report by viewModel.monthlyReport.collectAsState()
     val isGenerating by viewModel.isGeneratingReport.collectAsState()
     val momDeltaPercent by viewModel.momDeltaPercent.collectAsState(initial = null)
@@ -166,6 +175,62 @@ fun InsightsTab(
                                 style = MaterialTheme.typography.labelLarge,
                                 color = if (isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Global Multi-Currency Net Worth Card
+        item {
+            val convertedWorth = remember(totalNetBalance, previewCurrency, currencyRates) {
+                CurrencyConverter.convertFromMyr(totalNetBalance, previewCurrency, currencyRates)
+            }
+            FinoraCard(contentPadding = PaddingValues(16.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = if (isZh) "总净资产 · 多币种折算" else "Global Net Worth",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "${if (totalNetBalance < 0) "-" else ""}RM ${formatCurrency(abs(totalNetBalance))}",
+                            style = FinoraNumericStyles.cardLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "≈ $previewCurrency ${formatCurrency(abs(convertedWorth))}",
+                            style = FinoraNumericStyles.caption,
+                            color = semantics.champagne
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("USD", "SGD", "CNY", "JPY").forEach { code ->
+                            val selected = previewCurrency == code
+                            Surface(
+                                shape = CircleShape,
+                                color = if (selected) semantics.champagneContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) semantics.champagne.copy(alpha = 0.6f) else semantics.hairline
+                                ),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { previewCurrency = code }
+                            ) {
+                                Text(
+                                    text = code,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) semantics.champagne else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -275,6 +340,90 @@ fun InsightsTab(
                     data = monthlyTrend,
                     title = if (isZh) "近 6 个月支出趋势" else "6-Month Spending Trend"
                 )
+            }
+        }
+
+        // 6-Month Net Cashflow (Income vs Expense) Card
+        if (netCashflowTrend.isNotEmpty()) {
+            item {
+                val maxBarVal = remember(netCashflowTrend) {
+                    netCashflowTrend.maxOfOrNull { maxOf(it.income, it.expense) }?.coerceAtLeast(1.0) ?: 1.0
+                }
+                val latestNet = netCashflowTrend.lastOrNull()?.net ?: 0.0
+                FinoraCard(contentPadding = PaddingValues(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FinoraSectionHeader(
+                            title = if (isZh) "6个月净现金流轨迹" else "6-Month Net Cashflow"
+                        )
+                        Text(
+                            text = "${if (latestNet >= 0) "+" else "-"}RM ${formatCurrency(abs(latestNet), includeDecimals = false)}",
+                            style = FinoraNumericStyles.row,
+                            color = if (latestNet >= 0) semantics.income else semantics.expense
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(82.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        netCashflowTrend.forEach { m ->
+                            val incRatio = (m.income / maxBarVal).toFloat().coerceIn(0f, 1f)
+                            val expRatio = (m.expense / maxBarVal).toFloat().coerceIn(0f, 1f)
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.height(58.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    verticalAlignment = Alignment.Bottom
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(8.dp)
+                                            .height((4.dp + 52.dp * incRatio))
+                                            .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                                            .background(semantics.income.copy(alpha = 0.85f))
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .width(8.dp)
+                                            .height((4.dp + 52.dp * expRatio))
+                                            .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                                            .background(semantics.expense.copy(alpha = 0.85f))
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = m.monthLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(semantics.income))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (isZh) "收入" else "In", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(12.dp))
+                        Box(Modifier.size(7.dp).clip(CircleShape).background(semantics.expense))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (isZh) "支出" else "Out", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
         }
 

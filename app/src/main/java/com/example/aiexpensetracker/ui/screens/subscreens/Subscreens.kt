@@ -345,6 +345,7 @@ fun IgnoredLogsScreen(vm: HomeViewModel, onBack: () -> Unit) {
     val isZh = Locale.getDefault().language == "zh"
     var manualRecoverTarget by remember { mutableStateOf<Pair<IgnoredEntity, ExpenseEntity>?>(null) }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -491,6 +492,7 @@ fun IgnoredLogsScreen(vm: HomeViewModel, onBack: () -> Unit) {
                 manualRecoverTarget = null
             }
         )
+    }
     }
 }
 

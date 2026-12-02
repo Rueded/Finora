@@ -4,12 +4,14 @@ import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -42,6 +44,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.ViewModelProvider
 import com.example.aiexpensetracker.service.NotificationListener
+import com.example.aiexpensetracker.service.SubscriptionReminderReceiver
 import com.example.aiexpensetracker.ui.HomeScreen
 import com.example.aiexpensetracker.ui.theme.AiExpenseTrackerTheme
 import com.example.aiexpensetracker.viewmodel.HomeViewModel
@@ -79,14 +82,31 @@ class MainActivity : AppCompatActivity() {
 
         viewModel = ViewModelProvider(this)[HomeViewModel::class.java]
         viewModel.checkGoogleLogin(this)
+        SubscriptionReminderReceiver.scheduleDailyReminder(this)
 
         handleActionIntent(intent)
         handleSharedIntent(intent)
 
         val prefs = getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
         val savedDarkMode = prefs.getBoolean("dark_mode", true)
+        if (prefs.getBoolean("privacy_screen_enabled", false)) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
 
         setContent {
+            DisposableEffect(prefs) {
+                val listener = SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
+                    if (key == "privacy_screen_enabled") {
+                        if (sp.getBoolean(key, false)) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                        }
+                    }
+                }
+                prefs.registerOnSharedPreferenceChangeListener(listener)
+                onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+            }
             var darkTheme by remember { mutableStateOf(savedDarkMode) }
             val toggleTheme = { isDark: Boolean ->
                 darkTheme = isDark
@@ -118,6 +138,7 @@ class MainActivity : AppCompatActivity() {
                 LifecycleEffect(onResume = {
                     hasListenerPermission = isNotificationServiceEnabled()
                     pokeNotificationService()
+                    viewModel.autoRestoreOnOpen(this)
                 })
 
                 val canAuth = remember { checkBiometricSupport() }

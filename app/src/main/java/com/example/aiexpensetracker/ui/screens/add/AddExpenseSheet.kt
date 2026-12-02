@@ -2,6 +2,7 @@ package com.example.aiexpensetracker.ui.screens.add
 
 import android.content.Context
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,16 +13,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -45,6 +50,7 @@ import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardHide
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.AlertDialog
@@ -60,7 +66,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -69,18 +74,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.material3.SheetValue
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
@@ -88,8 +90,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -173,13 +181,14 @@ fun AddExpenseSheet(
     val isPersistedEdit = expenseToEdit != null && expenseToEdit.id != 0
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val haptic = LocalHapticFeedback.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
     val prefs = remember { context.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE) }
     val semantics = LocalFinoraColors.current
-    // Swiping the sheet away with unsaved input must not actually hide it: otherwise the "Save as draft?" dialog's
-    // "Keep Editing" leaves an invisible sheet whose scrim blocks the whole screen.
     var showDraftConfirmDialog by remember { mutableStateOf(false) }
-    var blockHideForDraft by remember { mutableStateOf(false) }
-    var sheetKey by remember { mutableStateOf(0) }
     var showRawNotification by remember { mutableStateOf(false) }
     var pendingDuplicateAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
@@ -203,6 +212,8 @@ fun AddExpenseSheet(
     var selectedCurrency by remember { mutableStateOf(expenseToEdit?.currency ?: "MYR") }
     var showCurrencyMenu by remember { mutableStateOf(false) }
     var claimStatus by remember { mutableStateOf(expenseToEdit?.claimStatus ?: 0) }
+    var splitCount by remember { mutableStateOf(1) }
+    var splitAdvanceClaim by remember { mutableStateOf(false) }
     var amountStr by remember {
         mutableStateOf(
             when {
@@ -298,9 +309,9 @@ fun AddExpenseSheet(
         onDismiss()
     }
 
-    blockHideForDraft = hasUnsavedManualInput()
-
     fun attemptClose() {
+        keyboardController?.hide()
+        focusManager.clearFocus()
         if (hasUnsavedManualInput()) {
             showDraftConfirmDialog = true
         } else {
@@ -548,43 +559,114 @@ fun AddExpenseSheet(
         }
     }
 
-    // The sheet is rebuilt (new state, new slide-in) after "Keep Editing" so it can never stay hidden / half-sized.
-    key(sheetKey) {
-    val sheetState = rememberModalBottomSheetState(
-        skipPartiallyExpanded = true,
-        confirmValueChange = { target ->
-            if (target == SheetValue.Hidden && blockHideForDraft) {
-                showDraftConfirmDialog = true
-                false
-            } else true
+    BackHandler {
+        when {
+            showDraftConfirmDialog -> showDraftConfirmDialog = false
+            pendingDuplicateAction != null -> pendingDuplicateAction = null
+            showAddTaxDialog -> showAddTaxDialog = false
+            categoryToDelete != null -> categoryToDelete = null
+            showDatePicker -> showDatePicker = false
+            showTimePicker -> showTimePicker = false
+            showFullImage -> showFullImage = false
+            isImeVisible -> {
+                keyboardController?.hide()
+                focusManager.clearFocus()
+            }
+            else -> attemptClose()
         }
-    )
-    ModalBottomSheet(
-        onDismissRequest = { attemptClose() },
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
-        dragHandle = null
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.62f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {
+                if (isImeVisible) {
+                    keyboardController?.hide()
+                    focusManager.clearFocus()
+                } else {
+                    attemptClose()
+                }
+            }
     ) {
-        Column(
+        Surface(
             modifier = Modifier
+                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .heightIn(max = 760.dp)
-                .navigationBarsPadding()
-                .imePadding()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {},
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            border = BorderStroke(1.dp, semantics.hairline)
         ) {
-            // Top bar: Title + Scan Receipt Actions + Delete (when editing) + Close
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .navigationBarsPadding()
+                    .imePadding()
             ) {
-                Text(
-                    text = if (isPersistedEdit) stringResource(R.string.dialog_edit_title)
-                    else stringResource(R.string.dialog_add_title),
-                    style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.weight(1f)
-                )
+                // Drag Handle + Swipe-down to dismiss cleanly (only when keyboard is not targeted)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(isImeVisible) {
+                            var totalDy = 0f
+                            detectVerticalDragGestures(
+                                onDragStart = { totalDy = 0f },
+                                onVerticalDrag = { _, dy ->
+                                    totalDy += dy
+                                    if (totalDy > 90f) {
+                                        totalDy = -10000f
+                                        if (isImeVisible) {
+                                            keyboardController?.hide()
+                                            focusManager.clearFocus()
+                                        } else {
+                                            attemptClose()
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                        .padding(top = 10.dp, bottom = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(38.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f))
+                    )
+                }
+
+                // Top bar: Title + Keyboard Hide (when open) + Scan Receipt Actions + Delete (when editing) + Close
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isPersistedEdit) stringResource(R.string.dialog_edit_title)
+                        else stringResource(R.string.dialog_add_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isImeVisible) {
+                        IconButton(onClick = {
+                            keyboardController?.hide()
+                            focusManager.clearFocus()
+                        }) {
+                            Icon(Icons.Outlined.KeyboardHide, contentDescription = "Hide keyboard")
+                        }
+                    }
                 if (onScanCamera != null && !isPersistedEdit) {
                     IconButton(onClick = onScanCamera) {
                         Icon(Icons.Outlined.CameraAlt, contentDescription = stringResource(R.string.camera))
@@ -1153,6 +1235,103 @@ fun AddExpenseSheet(
                                     }
                                 }
                             }
+                            HorizontalDivider(
+                                modifier = Modifier.padding(vertical = 8.dp),
+                                color = semantics.hairline
+                            )
+                            val rawAmtForSplit = evaluateAmountExpression(amountStr) ?: 0.0
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (isZhClaim) "AA 多人均摊" else "AA Bill Split",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(1, 2, 3, 4, 5).forEach { count ->
+                                        val isSel = splitCount == count
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (isSel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (isSel) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f) else semantics.hairline
+                                            ),
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .clickable { splitCount = count }
+                                        ) {
+                                            Text(
+                                                text = if (count == 1) (if (isZhClaim) "不拆分" else "Off") else "÷$count",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (splitCount > 1) {
+                                val perPerson = rawAmtForSplit / splitCount
+                                val receivable = (rawAmtForSplit - perPerson).coerceAtLeast(0.0)
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    listOf(
+                                        false to (if (isZhClaim) "仅记我的份额" else "My Share Only"),
+                                        true to (if (isZhClaim) "全额垫付+待报销" else "Paid Full + Claim")
+                                    ).forEach { (isAdvance, modeLabel) ->
+                                        val isSel = splitAdvanceClaim == isAdvance
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (isSel) semantics.champagneContainer else MaterialTheme.colorScheme.surface,
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (isSel) semantics.champagne.copy(alpha = 0.6f) else semantics.hairline
+                                            ),
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    splitAdvanceClaim = isAdvance
+                                                    if (isAdvance) claimStatus = 1
+                                                }
+                                        ) {
+                                            Text(
+                                                text = modeLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isSel) semantics.champagne else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (rawAmtForSplit > 0.0) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = if (splitAdvanceClaim) {
+                                            if (isZhClaim) {
+                                                "人均 $selectedCurrency ${String.format(Locale.US, "%.2f", perPerson)} · 待收回垫付 $selectedCurrency ${String.format(Locale.US, "%.2f", receivable)}"
+                                            } else {
+                                                "Your share $selectedCurrency ${String.format(Locale.US, "%.2f", perPerson)} · Receivable $selectedCurrency ${String.format(Locale.US, "%.2f", receivable)}"
+                                            }
+                                        } else {
+                                            if (isZhClaim) {
+                                                "保存时按人均入账：$selectedCurrency ${String.format(Locale.US, "%.2f", perPerson)}（原总额 ${String.format(Locale.US, "%.2f", rawAmtForSplit)}）"
+                                            } else {
+                                                "Saves your share: $selectedCurrency ${String.format(Locale.US, "%.2f", perPerson)} (of ${String.format(Locale.US, "%.2f", rawAmtForSplit)})"
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1412,6 +1591,24 @@ fun AddExpenseSheet(
                             }
 
                             var finalNote = note.trim()
+                            val effectiveRawAmt = if (selectedType == "EXPENSE" && splitCount > 1 && !splitAdvanceClaim) {
+                                kotlin.math.round((amt / splitCount) * 100.0) / 100.0
+                            } else {
+                                amt
+                            }
+                            if (selectedType == "EXPENSE" && splitCount > 1) {
+                                val perShare = kotlin.math.round((amt / splitCount) * 100.0) / 100.0
+                                val isZhSplit = Locale.getDefault().language == "zh"
+                                val splitTag = if (splitAdvanceClaim) {
+                                    val rec = (amt - perShare).coerceAtLeast(0.0)
+                                    if (isZhSplit) "AA ÷$splitCount 全额垫付 · 应收 $selectedCurrency ${String.format(Locale.US, "%.2f", rec)}"
+                                    else "AA ÷$splitCount Paid Full · Receivable $selectedCurrency ${String.format(Locale.US, "%.2f", rec)}"
+                                } else {
+                                    if (isZhSplit) "AA ÷$splitCount 均摊 (总额 $selectedCurrency ${String.format(Locale.US, "%.2f", amt)})"
+                                    else "AA ÷$splitCount Split (Total $selectedCurrency ${String.format(Locale.US, "%.2f", amt)})"
+                                }
+                                finalNote = if (finalNote.isBlank()) splitTag else "$finalNote · $splitTag"
+                            }
                             if (detailsString.isNotBlank()) {
                                 finalNote = if (finalNote.isBlank()) "[Details]\n$detailsString" else "$finalNote\n\n[Details]\n$detailsString"
                             }
@@ -1420,15 +1617,18 @@ fun AddExpenseSheet(
                             }
 
                             val convertedMyrAmt = if (selectedCurrency != "MYR") {
-                                CurrencyConverter.convertToMyr(amt, selectedCurrency, currencyRates)
+                                CurrencyConverter.convertToMyr(effectiveRawAmt, selectedCurrency, currencyRates)
                             } else {
-                                amt
+                                effectiveRawAmt
                             }
-                            val origForeignAmt = if (selectedCurrency != "MYR") amt else null
-                            val finalClaim = if (selectedType == "EXPENSE") claimStatus else 0
+                            val origForeignAmt = if (selectedCurrency != "MYR") effectiveRawAmt else null
+                            val finalClaim = if (selectedType == "EXPENSE") {
+                                if (splitCount > 1 && splitAdvanceClaim && claimStatus == 0) 1 else claimStatus
+                            } else 0
                             val finalMerchant = merchant.ifBlank { "Unknown" }
 
                             val commitSave = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 prefs.edit().remove("manual_expense_draft_json").apply()
                                 onConfirm(
                                     convertedMyrAmt,
@@ -1474,13 +1674,13 @@ fun AddExpenseSheet(
                 }
             }
         }
+        }
     }
-    } // key(sheetKey)
 
     if (showDraftConfirmDialog) {
         val isZhDlg = Locale.getDefault().language == "zh"
         AlertDialog(
-            onDismissRequest = { showDraftConfirmDialog = false; sheetKey++ },
+            onDismissRequest = { showDraftConfirmDialog = false },
             title = { Text(if (isZhDlg) "存为草稿？" else "Save as draft?") },
             text = {
                 Text(
@@ -1503,7 +1703,6 @@ fun AddExpenseSheet(
                     }
                     TextButton(onClick = {
                         showDraftConfirmDialog = false
-                        sheetKey++
                     }) {
                         Text(if (isZhDlg) "继续编辑" else "Keep Editing")
                     }

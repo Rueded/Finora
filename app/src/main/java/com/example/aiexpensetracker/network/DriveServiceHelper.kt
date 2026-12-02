@@ -97,4 +97,54 @@ class DriveServiceHelper(private val mDriveService: Drive) {
             null
         }
     }
+
+    /** Lists filenames -> fileIds currently stored in appDataFolder (returns null on error). */
+    suspend fun listAppDataFiles(): Map<String, String>? = withContext(Dispatchers.IO) {
+        try {
+            lastError = null
+            val map = mutableMapOf<String, String>()
+            var pageToken: String? = null
+            do {
+                val result = mDriveService.files().list()
+                    .setSpaces("appDataFolder")
+                    .setQ("trashed = false")
+                    .setPageSize(1000)
+                    .setPageToken(pageToken)
+                    .setFields("nextPageToken, files(id, name)")
+                    .execute()
+                result.files?.forEach { f ->
+                    if (!f.name.isNullOrBlank() && !f.id.isNullOrBlank()) {
+                        map[f.name] = f.id
+                    }
+                }
+                pageToken = result.nextPageToken
+            } while (pageToken != null)
+            map
+        } catch (e: Exception) {
+            e.printStackTrace()
+            lastError = e.message ?: e.javaClass.simpleName
+            null
+        }
+    }
+
+    /** Uploads an individual receipt image into appDataFolder for incremental sync. */
+    suspend fun uploadMediaFile(localFile: java.io.File, mimeType: String = "image/jpeg"): String? =
+        withContext(Dispatchers.IO) {
+            try {
+                lastError = null
+                val metadata = File()
+                    .setName(localFile.name)
+                    .setMimeType(mimeType)
+                    .setParents(Collections.singletonList("appDataFolder"))
+                val content = FileContent(mimeType, localFile)
+                val created = mDriveService.files().create(metadata, content)
+                    .setFields("id")
+                    .execute()
+                created.id
+            } catch (e: Exception) {
+                e.printStackTrace()
+                lastError = e.message ?: e.javaClass.simpleName
+                null
+            }
+        }
 }
