@@ -442,6 +442,9 @@ class NotificationListener : NotificationListenerService() {
                 val match = expenseDao.findMatchingTransaction(myrAmount, "EXPENSE", startTime, endTime)
                 if (match != null && match.accountName != detectedAccount) {
                     expenseDao.convertToTransfer(match.id, detectedAccount)
+                    expenseDao.getById(match.id)?.let { updated ->
+                        com.example.aiexpensetracker.utils.CloudSyncCoordinator.notifyExpenseSaved(applicationContext, updated)
+                    }
                     isMerged = true
                     transferId = match.id
                 }
@@ -452,6 +455,7 @@ class NotificationListener : NotificationListenerService() {
                     match.accountName != detectedAccount
                 ) {
                     expenseDao.delete(match)
+                    com.example.aiexpensetracker.utils.CloudSyncCoordinator.notifyExpensesDeleted(applicationContext, listOf(match))
                     currentType = "TRANSFER"
                     currentTarget = match.accountName
                     if (currentNote.isBlank()) currentNote = getString(R.string.note_auto_merged_transfer)
@@ -478,6 +482,10 @@ class NotificationListener : NotificationListenerService() {
                     recordSource = recordSource
                 )
                 val id = expenseDao.insert(newRecord)
+                com.example.aiexpensetracker.utils.CloudSyncCoordinator.notifyExpenseSaved(
+                    applicationContext,
+                    newRecord.copy(id = id.toInt())
+                )
                 val displayAmt = if (normCurrency != "MYR") "$normCurrency ${String.format("%.2f", amount)} (≈ RM ${String.format("%.2f", myrAmount)})" else "RM ${String.format("%.2f", myrAmount)}"
                 val savedMsg = getString(R.string.notif_saved_title, displayAmt)
                 showToast(savedMsg)

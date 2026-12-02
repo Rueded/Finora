@@ -21,6 +21,9 @@ interface ExpenseDao {
     @Query("SELECT * FROM expenses ORDER BY timestamp DESC")
     fun getAllExpenses(): Flow<List<ExpenseEntity>>
 
+    @Query("SELECT * FROM expenses WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Int): ExpenseEntity?
+
     // 🟢 修复：强制更新 Type 为 TRANSFER，并且保留原备注，只追加说明
     @Query("UPDATE expenses SET type = 'TRANSFER', targetAccountName = :targetAccount WHERE id = :id")
     suspend fun convertToTransfer(id: Int, targetAccount: String)

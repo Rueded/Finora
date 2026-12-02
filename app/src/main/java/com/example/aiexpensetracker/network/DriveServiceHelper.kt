@@ -21,6 +21,9 @@ class DriveServiceHelper(private val mDriveService: Drive) {
     var lastError: String? = null
         private set
 
+    var lastUploadedModifiedMs: Long? = null
+        private set
+
     /**
      * 1. 上传 ZIP 文件
      * @param localZipFile 本地已打包好的 zip 文件
@@ -28,6 +31,7 @@ class DriveServiceHelper(private val mDriveService: Drive) {
     suspend fun uploadZipFile(localZipFile: java.io.File): String? = withContext(Dispatchers.IO) {
         try {
             lastError = null
+            lastUploadedModifiedMs = null
             // 先检查 Drive 上是否已有备份
             val fileId = searchFile(BACKUP_FILE_NAME)
 
@@ -42,12 +46,16 @@ class DriveServiceHelper(private val mDriveService: Drive) {
             if (fileId == null) {
                 // 不存在 -> 创建
                 val file = mDriveService.files().create(metadata, content)
-                    .setFields("id")
+                    .setFields("id, modifiedTime")
                     .execute()
+                lastUploadedModifiedMs = file.modifiedTime?.value
                 file.id
             } else {
                 // 已存在 -> 覆盖
-                mDriveService.files().update(fileId, null, content).execute()
+                val updated = mDriveService.files().update(fileId, null, content)
+                    .setFields("id, modifiedTime")
+                    .execute()
+                lastUploadedModifiedMs = updated.modifiedTime?.value
                 fileId
             }
         } catch (e: Exception) {
@@ -75,6 +83,27 @@ class DriveServiceHelper(private val mDriveService: Drive) {
             e.printStackTrace()
             lastError = e.message ?: e.javaClass.simpleName
             false
+        }
+    }
+
+    /**
+     * 3. 搜索文件 ID + 最后修改时间戳（仅约 200B 元数据请求，用于跳过无变更的下载）
+     */
+    suspend fun searchFileWithMeta(fileName: String): Pair<String, Long>? = withContext(Dispatchers.IO) {
+        try {
+            lastError = null
+            val result = mDriveService.files().list()
+                .setSpaces("appDataFolder")
+                .setQ("name = '$fileName' and trashed = false")
+                .setFields("files(id, name, modifiedTime)")
+                .execute()
+
+            val first = result.files.firstOrNull() ?: return@withContext null
+            first.id to (first.modifiedTime?.value ?: 0L)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            lastError = e.message ?: e.javaClass.simpleName
+            null
         }
     }
 

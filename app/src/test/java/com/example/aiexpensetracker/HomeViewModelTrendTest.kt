@@ -2,10 +2,12 @@ package com.example.aiexpensetracker
 
 import com.example.aiexpensetracker.database.ExpenseEntity
 import com.example.aiexpensetracker.database.SubscriptionEntity
+import com.example.aiexpensetracker.network.RealtimeSyncManager
 import com.example.aiexpensetracker.viewmodel.HomeViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Calendar
 
@@ -176,5 +178,15 @@ class HomeViewModelTrendTest {
         val refs = listOf("/data/user/0/pkg/files/receipt_a.jpg", null, "  ")
         val orphaned = HomeViewModel.findOrphanedReceiptFileNames(files, refs)
         assertEquals(listOf("receipt_b.jpg", "receipt_orphan.jpg"), orphaned)
+    }
+
+    @Test
+    fun realtimeSyncKeyIsDeterministicAndValidFirebaseKey() {
+        val sig = HomeViewModel.expenseSignature(1733140000000L, 19.90, "Grab.Food/MY$1")
+        val keyA = RealtimeSyncManager.keyForSignature(sig)
+        val keyB = RealtimeSyncManager.keyForSignature(sig)
+        assertEquals(24, keyA.length)
+        assertEquals(keyA, keyB)
+        assertTrue(RealtimeSyncManager.isSafeRtdbKey(keyA))
     }
 }

@@ -24,6 +24,7 @@ import com.example.aiexpensetracker.database.SubscriptionEntity
 import com.example.aiexpensetracker.network.AiProcessor
 import com.example.aiexpensetracker.service.NotificationParserEngine
 import com.example.aiexpensetracker.widget.FinoraWidgetProvider
+import com.example.aiexpensetracker.utils.CloudSyncCoordinator
 import com.example.aiexpensetracker.utils.CurrencyConverter
 import com.example.aiexpensetracker.utils.DemoDataProvider
 import com.example.aiexpensetracker.utils.EncryptionHelper
@@ -33,7 +34,11 @@ import com.example.aiexpensetracker.utils.ZipUtils
 import com.example.aiexpensetracker.utils.VipConfig
 import com.example.aiexpensetracker.utils.VipSync
 import com.example.aiexpensetracker.utils.VipUtils
+import com.example.aiexpensetracker.network.RealtimeSyncManager
+import com.example.aiexpensetracker.network.RealtimeSyncState
 import com.example.aiexpensetracker.network.ReceiptAnalysis
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.GoogleAuthProvider
 import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInAccount
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
@@ -230,6 +235,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isCloudSyncing = MutableStateFlow(false)
     val isCloudSyncing = _isCloudSyncing.asStateFlow()
+
+    val realtimeSyncState: StateFlow<RealtimeSyncState> = RealtimeSyncManager.state
 
     private val _lastCloudSyncAt = MutableStateFlow(
         application.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
@@ -643,10 +650,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         val account = GoogleSignIn.getLastSignedInAccount(context)
         if (account != null) {
             initializeDriveHelper(context, account)
+        } else {
+            RealtimeSyncManager.startListening(context)
         }
     }
 
-    // 初始化 Drive Helper
+    // 初始化 Drive Helper，并同步激活 Firebase 实时监听通道
     fun initializeDriveHelper(context: Context, account: GoogleSignInAccount) {
         try {
             // 1. 创建 Google 凭证，指定权限为 "只能访问 App 自己的文件夹" (DRIVE_APPFOLDER)
@@ -667,6 +676,29 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             // 4. 初始化我们的 Helper
             driveServiceHelper = DriveServiceHelper(googleDriveService)
 
+            // 5. 若自带 idToken 且 Firebase 尚未绑定谷歌账号，自动绑定以打通毫秒级实时同步
+            val idToken = account.idToken
+            if (!idToken.isNullOrBlank() && !VipSync.isGoogleLinked()) {
+                val firebaseCred = GoogleAuthProvider.getCredential(idToken, null)
+                val auth = FirebaseAuth.getInstance()
+                val cur = auth.currentUser
+                val onSignedIn = {
+                    RealtimeSyncManager.startListening(context)
+                    RealtimeSyncManager.pushFullSnapshot(context)
+                }
+                if (cur != null && cur.isAnonymous) {
+                    cur.linkWithCredential(firebaseCred)
+                        .addOnSuccessListener { onSignedIn() }
+                        .addOnFailureListener {
+                            auth.signInWithCredential(firebaseCred).addOnSuccessListener { onSignedIn() }
+                        }
+                } else {
+                    auth.signInWithCredential(firebaseCred).addOnSuccessListener { onSignedIn() }
+                }
+            } else {
+                RealtimeSyncManager.startListening(context)
+            }
+
             Log.d("Drive", "Helper initialized successfully")
             autoRestoreOnOpen(context)
 
@@ -677,26 +709,39 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun scheduleAutoBackup() {
-        if (driveServiceHelper == null || _isDemoMode.value) return
+        if (_isDemoMode.value) return
+        if (driveServiceHelper == null) {
+            // Background coordinator still attempts Drive/RTDB sync if account is available
+            return
+        }
         autoBackupJob?.cancel()
         autoBackupJob = viewModelScope.launch(Dispatchers.IO) {
-            delay(1500L)
+            delay(800L)
             performCloudBackup(getApplication(), showToast = false)
         }
     }
 
     /**
      * Pulls and merges the remote Drive backup under [backupMutex].
+     * When [skipIfUnchanged] is true, runs a ~150ms metadata check first and skips downloading if modifiedTime matches.
      * Returns newly added expense count (>= 0), -1 if no remote backup exists, or -2 on error.
      */
     private suspend fun pullAndMergeFromCloudLocked(
         context: Context,
         restoreVip: Boolean,
         restorePrefs: Boolean,
-        showProgressToast: Boolean = false
+        showProgressToast: Boolean = false,
+        skipIfUnchanged: Boolean = false
     ): Int {
         val helper = driveServiceHelper ?: return -2
-        val fileId = helper.searchFile("expense_backup.zip") ?: return -1
+        val meta = helper.searchFileWithMeta("expense_backup.zip") ?: return -1
+        val (fileId, remoteModifiedMs) = meta
+        val prefs = context.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
+        val localModifiedMs = prefs.getLong("last_drive_modified_ms", 0L)
+        if (skipIfUnchanged && remoteModifiedMs > 0L && remoteModifiedMs == localModifiedMs) {
+            markCloudSynced(context)
+            return 0
+        }
         val tempZip = java.io.File(context.cacheDir, "restore_temp.zip")
         return try {
             val success = helper.downloadZipFile(tempZip, fileId)
@@ -736,6 +781,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             }
                         }
+                        if (remoteModifiedMs > 0L) {
+                            prefs.edit().putLong("last_drive_modified_ms", remoteModifiedMs).apply()
+                        }
                         markCloudSynced(context)
                         added
                     } else {
@@ -774,7 +822,15 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             }
             ZipUtils.zipData(context, encryptedJson, imagesForZip, zipFile)
             val uploadedFileId = helper.uploadZipFile(zipFile)
-            if (uploadedFileId != null) markCloudSynced(context)
+            if (uploadedFileId != null) {
+                helper.lastUploadedModifiedMs?.let { modMs ->
+                    context.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
+                        .edit()
+                        .putLong("last_drive_modified_ms", modMs)
+                        .apply()
+                }
+                markCloudSynced(context)
+            }
             uploadedFileId
         } finally {
             if (zipFile.exists()) zipFile.delete()
@@ -893,7 +949,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                         context = context,
                         restoreVip = !silent,
                         restorePrefs = !silent,
-                        showProgressToast = !silent
+                        showProgressToast = !silent,
+                        skipIfUnchanged = silent
                     )) {
                         -1 -> {
                             val err = driveServiceHelper?.lastError
@@ -947,10 +1004,18 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     /** Manual bidirectional sync: pulls remote changes first, merges locally, then pushes latest snapshot. */
     fun syncCloudNow(context: Context) {
         if (_isDemoMode.value) return
+        RealtimeSyncManager.startListening(context)
+        RealtimeSyncManager.pushFullSnapshot(context)
         viewModelScope.launch(Dispatchers.IO) {
             if (driveServiceHelper == null) {
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "Google Drive not connected!", Toast.LENGTH_LONG).show()
+                    val isZh = Locale.getDefault().language == "zh"
+                    val msg = if (RealtimeSyncManager.state.value == RealtimeSyncState.ACTIVE) {
+                        if (isZh) "已触发实时云端同步" else "Real-time cloud sync triggered"
+                    } else {
+                        "Google Drive not connected!"
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                 }
                 return@launch
             }
@@ -960,7 +1025,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     val pulled = pullAndMergeFromCloudLocked(
                         context = context,
                         restoreVip = false,
-                        restorePrefs = false
+                        restorePrefs = false,
+                        skipIfUnchanged = false
                     )
                     val uploaded = pushBackupToCloudLocked(context)
                     withContext(Dispatchers.Main) {
@@ -992,12 +1058,14 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Pulls new transactions (and tombstones) made on your other device. Runs on app start and resume
-     * (at most once every 15 seconds).
+     * (at most once every 2 seconds), and ensures the Firebase RTDB real-time listener is attached.
      */
     fun autoRestoreOnOpen(context: Context) {
-        if (driveServiceHelper == null || _isDemoMode.value) return
+        if (_isDemoMode.value) return
+        RealtimeSyncManager.startListening(context)
+        if (driveServiceHelper == null) return
         val now = System.currentTimeMillis()
-        if (now - lastAutoRestoreAt < 15_000L) return
+        if (now - lastAutoRestoreAt < 2_000L) return
         lastAutoRestoreAt = now
         performCloudRestore(context, silent = true)
     }
@@ -1338,6 +1406,15 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         // 3. 监听 AI 分析报告 (保持不变)
         startListeningToReport()
 
+        // 4. 实时同步与后台通知服务协同桥接
+        CloudSyncCoordinator.setForegroundDriveBackupHandler { scheduleAutoBackup() }
+        RealtimeSyncManager.setOnRemoteMergeCallback {
+            refreshBudgets()
+            calculateMonthlyTrend()
+            _lastCloudSyncAt.value = System.currentTimeMillis()
+        }
+        RealtimeSyncManager.startListening(getApplication())
+
         // 🟢 4. 新增：自动计算趋势图数据
         // 只要 _rawExpenses (账单列表) 发生变化，就重新计算最近 6 个月的趋势
         viewModelScope.launch {
@@ -1346,6 +1423,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 calculateMonthlyTrend()
             }
         }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        CloudSyncCoordinator.setForegroundDriveBackupHandler(null)
+        RealtimeSyncManager.setOnRemoteMergeCallback(null)
     }
 
     // 🟢 3. 新增核心算法：分析哥哥的消费习惯
@@ -1499,7 +1582,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                             val finalNote = if (memory?.note.isNullOrBlank()) "Recovered: ${log.title}" else memory!!.note
 
                             // 5. 存入账本，完美复原
-                            expenseDao.insert(ExpenseEntity(
+                            val recovered = ExpenseEntity(
                                 amount = result.amount ?: 0.0,
                                 type = result.type ?: "EXPENSE",
                                 merchant = merchantName,
@@ -1508,7 +1591,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                                 originalText = log.text,
                                 note = finalNote,
                                 accountName = accountName
-                            ))
+                            )
+                            val newId = expenseDao.insert(recovered).toInt()
+                            RealtimeSyncManager.pushExpense(getApplication(), recovered.copy(id = newId))
+                            scheduleAutoBackup()
 
                             withContext(Dispatchers.Main) {
                                 Toast.makeText(context, context.getString(R.string.toast_recover_success), Toast.LENGTH_SHORT).show()
@@ -1575,19 +1661,20 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                         val merchant = NotificationParserEngine.cleanMerchantName(result.merchant ?: "Unknown").ifBlank { "Unknown" }
                         val timeSlot = getTimeSlot(item.timestamp)
                         val memory = if (merchant != "Unknown") learningDao.getLearning(merchant, timeSlot) else null
-                        expenseDao.insert(
-                            ExpenseEntity(
-                                amount = result.amount ?: 0.0,
-                                type = result.type ?: item.guessedType,
-                                merchant = merchant,
-                                category = memory?.category ?: result.category ?: "Other",
-                                timestamp = item.timestamp,
-                                originalText = item.text,
-                                note = memory?.note ?: "",
-                                accountName = account
-                            )
+                        val recoveredPending = ExpenseEntity(
+                            amount = result.amount ?: 0.0,
+                            type = result.type ?: item.guessedType,
+                            merchant = merchant,
+                            category = memory?.category ?: result.category ?: "Other",
+                            timestamp = item.timestamp,
+                            originalText = item.text,
+                            note = memory?.note ?: "",
+                            accountName = account
                         )
+                        val newPendingId = expenseDao.insert(recoveredPending).toInt()
                         pendingDao.delete(item)
+                        RealtimeSyncManager.pushExpense(getApplication(), recoveredPending.copy(id = newPendingId))
+                        scheduleAutoBackup()
                         withContext(Dispatchers.Main) {
                             Toast.makeText(context, context.getString(R.string.toast_recover_success), Toast.LENGTH_SHORT).show()
                         }
@@ -1659,22 +1746,23 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                     val code = CurrencyConverter.normalizeCurrency(result.currency)
                     val rates = CurrencyConverter.getCachedRates(getApplication())
                     val myrAmt = if (code != "MYR") CurrencyConverter.convertToMyr(rawAmt, code, rates) else rawAmt
-                    expenseDao.insert(
-                        ExpenseEntity(
-                            amount = myrAmt,
-                            type = result.type ?: item.guessedType,
-                            merchant = merchant,
-                            category = memory?.category ?: result.category ?: "Other",
-                            timestamp = item.timestamp,
-                            originalText = item.text,
-                            note = memory?.note ?: "",
-                            accountName = account,
-                            currency = code,
-                            originalAmount = if (code != "MYR") rawAmt else null,
-                            recordSource = "AI"
-                        )
+                    val recoveredAll = ExpenseEntity(
+                        amount = myrAmt,
+                        type = result.type ?: item.guessedType,
+                        merchant = merchant,
+                        category = memory?.category ?: result.category ?: "Other",
+                        timestamp = item.timestamp,
+                        originalText = item.text,
+                        note = memory?.note ?: "",
+                        accountName = account,
+                        currency = code,
+                        originalAmount = if (code != "MYR") rawAmt else null,
+                        recordSource = "AI"
                     )
+                    val newId = expenseDao.insert(recoveredAll).toInt()
                     pendingDao.delete(item)
+                    RealtimeSyncManager.pushExpense(getApplication(), recoveredAll.copy(id = newId))
+                    scheduleAutoBackup()
                 } else if (result != null && !result.valid) {
                     ignoredDao.insert(
                         IgnoredEntity(
@@ -1879,6 +1967,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         refreshBudgets()
         generateSmartPrediction()
         FinoraWidgetProvider.requestUpdate(getApplication())
+        RealtimeSyncManager.pushExpense(getApplication(), finalExpense.copy(id = persistedId))
         scheduleAutoBackup()
         persistedId
     }
@@ -1933,6 +2022,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             refreshBudgets()
             generateSmartPrediction()
             FinoraWidgetProvider.requestUpdate(getApplication())
+            RealtimeSyncManager.pushDeletions(getApplication(), listOf(expense))
             scheduleAutoBackup()
         }
     }
@@ -1951,6 +2041,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             refreshBudgets()
             generateSmartPrediction()
             FinoraWidgetProvider.requestUpdate(getApplication())
+            RealtimeSyncManager.pushDeletions(getApplication(), expenses)
             scheduleAutoBackup()
         }
     }
@@ -1964,7 +2055,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 _demoExpenses.value = cur.map { if (it.id in ids) it.copy(category = newCategory) else it }
                 return@launch
             }
-            expenses.forEach { expenseDao.update(it.copy(category = newCategory)) }
+            expenses.forEach { exp ->
+                val updated = exp.copy(category = newCategory)
+                expenseDao.update(updated)
+                RealtimeSyncManager.pushExpense(getApplication(), updated)
+            }
             refreshBudgets()
             FinoraWidgetProvider.requestUpdate(getApplication())
             scheduleAutoBackup()
@@ -2002,9 +2097,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 return@launch
             }
-            expenseDao.update(expense.copy(claimStatus = nextStatus))
+            val updatedClaim = expense.copy(claimStatus = nextStatus)
+            expenseDao.update(updatedClaim)
+            RealtimeSyncManager.pushExpense(getApplication(), updatedClaim)
             if (reimbursementEntry != null) {
-                expenseDao.insert(reimbursementEntry)
+                val recId = expenseDao.insert(reimbursementEntry).toInt()
+                RealtimeSyncManager.pushExpense(getApplication(), reimbursementEntry.copy(id = recId))
             }
             refreshBudgets()
             FinoraWidgetProvider.requestUpdate(getApplication())
@@ -2105,13 +2203,18 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                         accountName = suggestion.expense.accountName
                     )
                 }
-            } else subscriptionDao.insert(SubscriptionEntity(
-                merchant = suggestion.expense.merchant,
-                amount = finalAmount,
-                category = suggestion.expense.category,
-                billingDate = finalDate,
-                accountName = suggestion.expense.accountName
-            ))
+            } else {
+                val sub = SubscriptionEntity(
+                    merchant = suggestion.expense.merchant,
+                    amount = finalAmount,
+                    category = suggestion.expense.category,
+                    billingDate = finalDate,
+                    accountName = suggestion.expense.accountName
+                )
+                subscriptionDao.insert(sub)
+                RealtimeSyncManager.pushSubscription(getApplication(), sub)
+                scheduleAutoBackup()
+            }
 
             // 🟢 修复点 3：既然已经把这个商家加入订阅了，就一键清空队列里【所有这个商家】的检测项，不再烦你
             _subscriptionSuggestions.update { list ->
@@ -2163,15 +2266,16 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             if (accountDao.exists(accountName) == 0) {
                 accountDao.insert(AccountEntity(name = accountName))
             }
-            subscriptionDao.insert(
-                SubscriptionEntity(
-                    merchant = merchant.trim(),
-                    amount = amount,
-                    category = category,
-                    billingDate = billingDate.coerceIn(1, 31),
-                    accountName = accountName
-                )
+            val newSub = SubscriptionEntity(
+                merchant = merchant.trim(),
+                amount = amount,
+                category = category,
+                billingDate = billingDate.coerceIn(1, 31),
+                accountName = accountName
             )
+            subscriptionDao.insert(newSub)
+            RealtimeSyncManager.pushSubscription(getApplication(), newSub)
+            scheduleAutoBackup()
         }
     }
 
@@ -2207,8 +2311,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
-            if (name.isNotBlank() && accountDao.exists(name) == 0)
-                accountDao.insert(AccountEntity(name = name))
+            if (name.isNotBlank() && accountDao.exists(name) == 0) {
+                val acc = AccountEntity(name = name)
+                accountDao.insert(acc)
+                RealtimeSyncManager.pushAccount(getApplication(), acc)
+                scheduleAutoBackup()
+            }
         }
     }
     fun deleteAccount(name: String) {
@@ -2217,7 +2325,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
-            if (name != "Cash") accountDao.deleteByName(name)
+            if (name != "Cash") {
+                accountDao.deleteByName(name)
+                scheduleAutoBackup()
+            }
         }
     }
 

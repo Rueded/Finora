@@ -282,6 +282,18 @@ fun HomeScreen(
         viewModel.checkForUpdates(context, showToastIfLatest = false)
     }
 
+    // Foreground metadata check fallback (12s) when RTDB real-time rules aren't deployed yet
+    LaunchedEffect(viewModel.driveServiceHelper) {
+        while (true) {
+            kotlinx.coroutines.delay(12_000L)
+            if (viewModel.driveServiceHelper != null &&
+                viewModel.realtimeSyncState.value != com.example.aiexpensetracker.network.RealtimeSyncState.ACTIVE
+            ) {
+                viewModel.autoRestoreOnOpen(context)
+            }
+        }
+    }
+
     DisposableEffect(Unit) {
         val listener = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -610,6 +622,7 @@ fun HomeScreen(
                             onLanguageChange = onLanguageChange,
                             onConnectGoogleDrive = {
                                 val signInOptions = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                                    .requestIdToken(context.getString(R.string.default_web_client_id))
                                     .requestEmail()
                                     .requestScopes(Scope(DriveScopes.DRIVE_APPDATA))
                                     .build()

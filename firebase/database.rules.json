@@ -43,6 +43,13 @@
     "app_updates": {
       ".read": true,
       ".write": false
+    },
+
+    "ledger_sync": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid"
+      }
     }
   }
 }

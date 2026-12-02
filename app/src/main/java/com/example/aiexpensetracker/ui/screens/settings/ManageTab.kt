@@ -87,6 +87,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.aiexpensetracker.R
+import com.example.aiexpensetracker.network.RealtimeSyncState
 import com.example.aiexpensetracker.service.NotificationListener
 import com.example.aiexpensetracker.service.SubscriptionReminderReceiver
 import com.example.aiexpensetracker.ui.AppScreen
@@ -130,6 +131,7 @@ fun ManageTab(
     val googleAccount = remember(viewModel.driveServiceHelper) { GoogleSignIn.getLastSignedInAccount(context) }
     val isCloudSyncing by viewModel.isCloudSyncing.collectAsState()
     val lastCloudSyncAt by viewModel.lastCloudSyncAt.collectAsState()
+    val realtimeSyncState by viewModel.realtimeSyncState.collectAsState()
     var orphanedCacheStats by remember { mutableStateOf(0 to 0L) }
     LaunchedEffect(Unit) {
         orphanedCacheStats = viewModel.getOrphanedReceiptsStats(context)
@@ -431,7 +433,8 @@ fun ManageTab(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 FinoraSectionHeader(title = stringResource(R.string.cloud_title))
                 FinoraCard(contentPadding = PaddingValues(16.dp)) {
-                    if (viewModel.driveServiceHelper == null) {
+                    val isRealtimeActive = realtimeSyncState == RealtimeSyncState.ACTIVE
+                    if (viewModel.driveServiceHelper == null && !isRealtimeActive) {
                         OutlinedButton(
                             onClick = onConnectGoogleDrive,
                             shape = RoundedCornerShape(12.dp),
@@ -443,16 +446,32 @@ fun ManageTab(
                             Text(stringResource(R.string.cloud_connect_btn))
                         }
                     } else {
-                        val syncStatusLabel = remember(lastCloudSyncAt, isCloudSyncing, isZh) {
+                        val syncStatusLabel = remember(lastCloudSyncAt, isCloudSyncing, realtimeSyncState, isZh) {
                             when {
-                                isCloudSyncing -> if (isZh) "正在与 Google Drive 双向同步..." else "Syncing with Google Drive..."
+                                isCloudSyncing -> if (isZh) "正在双向同步..." else "Syncing across devices..."
+                                realtimeSyncState == RealtimeSyncState.ACTIVE -> {
+                                    val timeSuffix = if (lastCloudSyncAt > 0L) {
+                                        val fmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+                                        if (isZh) " · 最近 ${fmt.format(Date(lastCloudSyncAt))}" else " · ${fmt.format(Date(lastCloudSyncAt))}"
+                                    } else ""
+                                    if (isZh) "⚡ 毫秒级实时推送已开启$timeSuffix" else "⚡ Real-time WebSocket sync active$timeSuffix"
+                                }
+                                realtimeSyncState == RealtimeSyncState.RULES_NEEDED -> {
+                                    if (isZh) "☁️ Drive 自动同步中（在 Firebase Console 更新 rules 可解锁 <1s 实时推送）"
+                                    else "☁️ Drive auto-sync active (update Firebase rules for <1s live push)"
+                                }
                                 lastCloudSyncAt > 0L -> {
                                     val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
-                                    if (isZh) "最近同步 ${fmt.format(Date(lastCloudSyncAt))} · 打开与切回自动同步"
-                                    else "Last synced ${fmt.format(Date(lastCloudSyncAt))} · Auto-syncs on resume"
+                                    if (isZh) "最近同步 ${fmt.format(Date(lastCloudSyncAt))} · 后台与前台自动同步"
+                                    else "Last synced ${fmt.format(Date(lastCloudSyncAt))} · Auto-syncs continuously"
                                 }
-                                else -> if (isZh) "打开或切回 App 时自动双向合并" else "Auto-syncs across devices on launch & resume"
+                                else -> if (isZh) "已启用自动双向同步" else "Auto bidirectional sync enabled"
                             }
+                        }
+                        val statusColor = when (realtimeSyncState) {
+                            RealtimeSyncState.ACTIVE -> semantics.income
+                            RealtimeSyncState.RULES_NEEDED -> semantics.champagne
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
                         }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -474,13 +493,13 @@ fun ManageTab(
                                 Spacer(Modifier.width(8.dp))
                                 Column {
                                     Text(stringResource(R.string.cloud_connected_msg), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                    googleAccount?.email?.let { email ->
+                                    (googleAccount?.email ?: com.example.aiexpensetracker.utils.VipSync.linkedEmail())?.let { email ->
                                         Text(email, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     Text(
                                         syncStatusLabel,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = statusColor
                                     )
                                 }
                             }
@@ -496,29 +515,43 @@ fun ManageTab(
                             Spacer(Modifier.width(6.dp))
                             Text(if (isZh) "立即双向同步" else "Sync Now")
                         }
-                        Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (viewModel.driveServiceHelper == null) {
+                            Spacer(Modifier.height(8.dp))
                             OutlinedButton(
-                                onClick = { viewModel.performCloudBackup(context, showToast = true) },
-                                enabled = !isCloudSyncing,
+                                onClick = onConnectGoogleDrive,
                                 shape = RoundedCornerShape(12.dp),
                                 border = BorderStroke(1.dp, semantics.hairline),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Outlined.ArrowUpward, null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Outlined.AccountCircle, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.cloud_backup_short))
+                                Text(if (isZh) "授权 Drive（同步收据原图）" else "Link Drive for Receipt Photos")
                             }
-                            OutlinedButton(
-                                onClick = { viewModel.performCloudRestore(context) },
-                                enabled = !isCloudSyncing,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, semantics.hairline),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Outlined.ArrowDownward, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.cloud_restore_short))
+                        } else {
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(
+                                    onClick = { viewModel.performCloudBackup(context, showToast = true) },
+                                    enabled = !isCloudSyncing,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, semantics.hairline),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Outlined.ArrowUpward, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.cloud_backup_short))
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.performCloudRestore(context) },
+                                    enabled = !isCloudSyncing,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, semantics.hairline),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Outlined.ArrowDownward, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.cloud_restore_short))
+                                }
                             }
                         }
                     }
