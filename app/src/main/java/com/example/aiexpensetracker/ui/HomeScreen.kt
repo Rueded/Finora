@@ -190,6 +190,10 @@ fun HomeScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val focusRequester = remember { FocusRequester() }
+    // A jump from Insights (e.g. tap a merchant) sets a search query; make it visible & clearable.
+    LaunchedEffect(searchQuery) {
+        if (searchQuery.isNotBlank() && !isSearchActive) isSearchActive = true
+    }
     val focusManager = LocalFocusManager.current
 
     var tempCameraUri by remember { mutableStateOf<Uri?>(null) }
@@ -233,7 +237,7 @@ fun HomeScreen(
     val exportCsvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         uri?.let { viewModel.exportCsvRange(context, it, pendingExportStartMs, pendingExportEndMs, pendingExportRangeLabel) }
     }
-    val exportPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+    val exportPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/html")) { uri ->
         uri?.let { viewModel.exportPdfRange(context, it, pendingExportStartMs, pendingExportEndMs, pendingExportRangeLabel) }
     }
     val backupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -311,19 +315,30 @@ fun HomeScreen(
         currentScreen = screen
     }
 
+    // Delete = hide first, really delete (and sync) only after the Undo window closes.
+    // Undo therefore just un-hides the bill: nothing was deleted, so nothing can be re-synced away.
     fun deleteWithUndo(expense: ExpenseEntity) {
-        viewModel.deleteExpense(expense)
+        viewModel.hideForPendingDelete(expense)
         scope.launch {
+            // Dismissing an older snackbar finishes (and commits) its delete first.
             snackbarHostState.currentSnackbarData?.dismiss()
             val msg = if (isZh) "已删除 ${expense.merchant}" else "Deleted ${expense.merchant}"
             val undoLabel = if (isZh) "撤销" else "Undo"
-            val res = snackbarHostState.showSnackbar(
-                message = msg,
-                actionLabel = undoLabel,
-                duration = SnackbarDuration.Short
-            )
-            if (res == SnackbarResult.ActionPerformed) {
-                viewModel.restoreDeletedExpense(expense)
+            try {
+                val res = snackbarHostState.showSnackbar(
+                    message = msg,
+                    actionLabel = undoLabel,
+                    duration = SnackbarDuration.Long
+                )
+                if (res == SnackbarResult.ActionPerformed) {
+                    viewModel.cancelPendingDelete(expense)
+                } else {
+                    viewModel.commitPendingDelete(expense)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // Screen went away mid-window: keep the bill rather than lose it silently.
+                viewModel.cancelPendingDelete(expense)
+                throw e
             }
         }
     }
@@ -657,6 +672,7 @@ fun HomeScreen(
                     photoPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 },
                 onInferCategory = { merch, type -> viewModel.inferCategoryForMerchant(merch, type) },
+                onParseNote = { text, done -> viewModel.parseNoteItems(context, text, done) },
                 onCheckDuplicate = { merch, amt, ts, exId -> viewModel.hasDuplicateExpense(merch, amt, ts, exId) },
                 onDeleteExpense = { target ->
                     expenseToDeleteConfirm = target
@@ -893,7 +909,7 @@ fun HomeScreen(
             title = {
                 Text(
                     text = if (isPdf) {
-                        if (isZh) "导出财务报表 (PDF)" else "Export Financial PDF"
+                        if (isZh) "导出月度账单 (网页)" else "Export Monthly Statement (HTML)"
                     } else {
                         if (isZh) "导出账单表格 (CSV)" else "Export Excel (CSV)"
                     },
@@ -1024,7 +1040,7 @@ fun HomeScreen(
                     }
                     val suffix = if (allTime) "All_Time" else "${fmtYm(fromYear, fromMonth)}_to_${fmtYm(toYear, toMonth)}"
                     if (format == "PDF") {
-                        exportPdfLauncher.launch("Finora_Statement_$suffix.pdf")
+                        exportPdfLauncher.launch("Finora_Statement_$suffix.html")
                     } else {
                         exportCsvLauncher.launch("Finora_Report_$suffix.csv")
                     }

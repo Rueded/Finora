@@ -112,6 +112,72 @@ object ReportExporter {
         }
     }
 
+    /**
+     * Interactive, self-contained HTML statement (works offline in any browser, easy to share):
+     * month tabs, donut chart by category, tap a category / bill for full details.
+     * Balance adjustments and account balances are intentionally left out.
+     */
+    fun exportHtmlReport(
+        context: Context,
+        uri: Uri,
+        expenses: List<ExpenseEntity>,
+        rangeLabel: String,
+        isZh: Boolean,
+        accountBalances: List<AccountBalance> = emptyList()
+    ) {
+        val ymFmt = SimpleDateFormat("yyyy-MM", Locale.US)
+        val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val timeFmt = SimpleDateFormat("HH:mm", Locale.US)
+        val arr = org.json.JSONArray()
+        expenses
+            .filter { it.type == "EXPENSE" || it.type == "INCOME" || it.type == "TRANSFER" }
+            .sortedByDescending { it.timestamp }
+            .forEach { e ->
+                val d = Date(e.timestamp)
+                arr.put(
+                    org.json.JSONObject().apply {
+                        put("ym", ymFmt.format(d))
+                        put("date", dateFmt.format(d))
+                        put("time", timeFmt.format(d))
+                        put("type", e.type)
+                        put("merchant", e.merchant)
+                        put("category", if (e.type == "TRANSFER") "Transfer" else e.category)
+                        put("amount", e.amount)
+                        put("currency", e.currency)
+                        put("orig", e.originalAmount ?: org.json.JSONObject.NULL)
+                        put("account", e.accountName)
+                        put("target", e.targetAccountName ?: org.json.JSONObject.NULL)
+                        put("note", e.note.replace(Regex("""\[Meta].*"""), "").trim())
+                        put("claim", e.claimStatus)
+                        put("source", e.recordSource)
+                    }
+                )
+            }
+        val data = org.json.JSONObject().apply {
+            put("lang", if (isZh) "zh" else "en")
+            put("range", rangeLabel)
+            put("generated", SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date()))
+            put("tx", arr)
+            put(
+                "accounts",
+                org.json.JSONArray().also { a ->
+                    accountBalances.forEach {
+                        a.put(org.json.JSONObject().put("name", it.name).put("balance", it.balance))
+                    }
+                }
+            )
+        }
+        // "</" would end the <script> tag early; U+2028/2029 break old JS parsers.
+        val safeJson = data.toString()
+            .replace("</", "<\\/")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        val template = context.assets.open("report_template.html").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val html = template.replace("__FINORA_DATA__", safeJson)
+        context.contentResolver.openOutputStream(uri, "wt")?.bufferedWriter(Charsets.UTF_8)?.use { it.write(html) }
+            ?: throw IllegalStateException("Cannot open output file")
+    }
+
     fun exportPdfFinancialReport(
         context: Context,
         uri: Uri,

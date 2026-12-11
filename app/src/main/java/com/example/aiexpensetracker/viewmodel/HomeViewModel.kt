@@ -22,6 +22,7 @@ import com.example.aiexpensetracker.database.MerchantLearningEntity
 import com.example.aiexpensetracker.database.PendingNotificationEntity
 import com.example.aiexpensetracker.database.SubscriptionEntity
 import com.example.aiexpensetracker.network.AiProcessor
+import com.example.aiexpensetracker.network.NoteItemsResult
 import com.example.aiexpensetracker.service.NotificationParserEngine
 import com.example.aiexpensetracker.widget.FinoraWidgetProvider
 import com.example.aiexpensetracker.utils.CloudSyncCoordinator
@@ -30,6 +31,7 @@ import com.example.aiexpensetracker.utils.DemoDataProvider
 import com.example.aiexpensetracker.utils.EncryptionHelper
 import com.example.aiexpensetracker.utils.ImageUtils
 import com.example.aiexpensetracker.utils.ReportExporter
+import com.example.aiexpensetracker.utils.RestorePoints
 import com.example.aiexpensetracker.utils.ZipUtils
 import com.example.aiexpensetracker.utils.VipConfig
 import com.example.aiexpensetracker.utils.VipSync
@@ -193,8 +195,12 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     private val realSubscriptionsFlow = subscriptionDao.getAllSubscriptions()
     private val realPendingFlow = pendingDao.getAllPending()
 
-    private val _rawExpenses = combine(realExpensesFlow, _isDemoMode, _demoExpenses) { real, demo, demoList ->
-        if (demo) demoList ?: DemoDataProvider.getDemoExpenses() else real
+    // Bills the user just deleted: hidden at once, but only really deleted after the undo window closes.
+    private val _pendingDeleteIds = MutableStateFlow<Set<Int>>(emptySet())
+
+    private val _rawExpenses = combine(realExpensesFlow, _isDemoMode, _demoExpenses, _pendingDeleteIds) { real, demo, demoList, pending ->
+        val base = if (demo) demoList ?: DemoDataProvider.getDemoExpenses() else real
+        if (pending.isEmpty()) base else base.filterNot { it.id in pending }
     }
     /** The ledger the UI is currently looking at (demo sandbox or the real database). */
     val ledgerExpenses: Flow<List<ExpenseEntity>> get() = _rawExpenses
@@ -279,6 +285,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         val map = getTombstones(context)
         if (map.remove(sig) != null) {
             saveTombstones(context, map)
+            markRestored(context.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE), sig)
         }
     }
 
@@ -1189,7 +1196,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         jsonString: String,
         context: Context,
         restoreVip: Boolean = false,
-        restorePrefs: Boolean = true
+        restorePrefs: Boolean = true,
+        resurrectDeleted: Boolean = false
     ): Int {
         val root = JSONObject(jsonString)
 
@@ -1255,10 +1263,23 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
         // 2.5 合并双端删除墓碑：远端删除的账单在本地也同步移除，并避免合并时被重新插入
         val localTombstones = getTombstones(context)
-        val remoteTombstones = if (root.has("deleted_signatures")) {
-            parseTombstoneMap(root.optJSONObject("deleted_signatures")?.toString())
+        val statePrefs = context.getSharedPreferences("ai_tracker_prefs", Context.MODE_PRIVATE)
+        val remoteTombstones: Map<String, Long> = if (!resurrectDeleted && root.has("deleted_signatures")) {
+            dropSupersededTombstones(
+                statePrefs,
+                parseTombstoneMap(root.optJSONObject("deleted_signatures")?.toString())
+            )
         } else {
             emptyMap()
+        }
+        if (resurrectDeleted && root.has("expenses")) {
+            // The user picked this file on purpose: bills inside it come back even if they were deleted later.
+            val backupArr = root.getJSONArray("expenses")
+            for (i in 0 until backupArr.length()) {
+                val o = backupArr.getJSONObject(i)
+                val sig = expenseSignature(o.getLong("timestamp"), o.getDouble("amount"), o.getString("merchant"))
+                if (localTombstones.remove(sig) != null) markRestored(statePrefs, sig)
+            }
         }
         val mergedTombstones = mergeTombstoneMaps(localTombstones, remoteTombstones)
         saveTombstones(context, mergedTombstones)
@@ -1270,6 +1291,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             val arr = root.getJSONArray("expenses")
             val currentExpenses = realExpensesFlow.first()
             if (remoteTombstones.isNotEmpty()) {
+                if (currentExpenses.any { expenseSignature(it.timestamp, it.amount, it.merchant) in remoteTombstones }) {
+                    RestorePoints.save(context, 60_000L)
+                }
                 currentExpenses.forEach { localExp ->
                     val sig = expenseSignature(localExp.timestamp, localExp.amount, localExp.merchant)
                     if (sig in remoteTombstones) {
@@ -1398,6 +1422,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             val thirtyDaysAgo = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000L
             ignoredDao.deleteOlderThan(thirtyDaysAgo)
             ignoredDao.trimToLatest(150)
+            // Transfers must not carry spending tags (Food / Shopping ...) from older versions.
+            expenseDao.normalizeTransferCategories()
+            // Rolling on-device safety copy of all bills (at most one per 10 minutes).
+            RestorePoints.save(getApplication(), 10 * 60_000L)
         }
 
         // 2. 刷新预算 (保持不变)
@@ -2010,6 +2038,26 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Step 1 of a delete: hide the bill. Nothing is deleted or synced yet, so Undo is perfectly safe. */
+    fun hideForPendingDelete(expense: ExpenseEntity) {
+        _pendingDeleteIds.value = _pendingDeleteIds.value + expense.id
+    }
+
+    /** Undo pressed (or the screen went away): the bill simply reappears. */
+    fun cancelPendingDelete(expense: ExpenseEntity) {
+        _pendingDeleteIds.value = _pendingDeleteIds.value - expense.id
+    }
+
+    /** Undo window closed: now really delete it. */
+    fun commitPendingDelete(expense: ExpenseEntity) {
+        deleteExpense(expense)
+        // Keep hiding it until the database emits without it, so it can't flash back on screen.
+        viewModelScope.launch {
+            delay(1500L)
+            _pendingDeleteIds.value = _pendingDeleteIds.value - expense.id
+        }
+    }
+
     fun deleteExpense(expense: ExpenseEntity) {
         viewModelScope.launch(Dispatchers.IO) {
             if (_isDemoMode.value) {
@@ -2017,6 +2065,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 _demoExpenses.value = cur.filterNot { it.id == expense.id }
                 return@launch
             }
+            RestorePoints.save(getApplication(), 30_000L)
             recordDeletedTombstones(getApplication(), listOf(expense))
             expenseDao.delete(expense)
             refreshBudgets()
@@ -2036,6 +2085,7 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 _demoExpenses.value = cur.filterNot { it.id in ids }
                 return@launch
             }
+            RestorePoints.save(getApplication(), 30_000L)
             recordDeletedTombstones(getApplication(), expenses)
             expenses.forEach { expenseDao.delete(it) }
             refreshBudgets()
@@ -2107,6 +2157,29 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             refreshBudgets()
             FinoraWidgetProvider.requestUpdate(getApplication())
             scheduleAutoBackup()
+        }
+    }
+
+    fun listRestorePoints(context: Context): List<RestorePoints.Point> = RestorePoints.list(context)
+
+    fun restoreFromRestorePoint(context: Context, point: RestorePoints.Point) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val n = try { RestorePoints.restoreMissing(context, point) } catch (e: Exception) { e.printStackTrace(); -1 }
+            if (n > 0) {
+                refreshBudgets()
+                calculateMonthlyTrend()
+                FinoraWidgetProvider.requestUpdate(context)
+                scheduleAutoBackup()
+            }
+            withContext(Dispatchers.Main) {
+                val zh = Locale.getDefault().language == "zh"
+                val msg = when {
+                    n < 0 -> if (zh) "恢复失败" else "Restore failed"
+                    n == 0 -> if (zh) "没有缺少的账单，无需恢复" else "Nothing missing - all bills are already here"
+                    else -> if (zh) "已找回 $n 笔账单" else "Recovered $n bills"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -2284,6 +2357,20 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             ignoredDao.delete(log)
         }
         addExpense(expense)
+    }
+
+    /** AI-first note -> items parsing. Calls onDone(null) when AI is unavailable / over quota so the UI can fall back. */
+    fun parseNoteItems(context: Context, note: String, onDone: (NoteItemsResult?) -> Unit) {
+        checkAiQuotaAndProceed(
+            context = context,
+            onLimitReached = { onDone(null) },
+            onProceed = { customKey, customModel ->
+                viewModelScope.launch(Dispatchers.IO) {
+                    val res = AiProcessor.parseNoteToItems(note, customKey, customModel)
+                    withContext(Dispatchers.Main) { onDone(res) }
+                }
+            }
+        )
     }
 
     suspend fun inferCategoryForMerchant(merchant: String, type: String): String {
@@ -2606,6 +2693,27 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         const val TOMBSTONE_RETENTION_MS = 30L * 24 * 60 * 60 * 1000L
+        const val KEY_RESTORED = "restored_tx_json"
+
+        /** Remember that a bill was deliberately brought back, so an older delete mark can't kill it again. */
+        fun markRestored(prefs: android.content.SharedPreferences, sig: String, nowMs: Long = System.currentTimeMillis()) {
+            val map = parseTombstoneMap(prefs.getString(KEY_RESTORED, null), nowMs)
+            map[sig] = nowMs
+            prefs.edit().putString(KEY_RESTORED, serializeTombstoneMap(map, nowMs)).apply()
+        }
+
+        /** Drops incoming delete marks that are older than the moment the user restored that bill. */
+        fun dropSupersededTombstones(
+            prefs: android.content.SharedPreferences,
+            incoming: Map<String, Long>
+        ): MutableMap<String, Long> {
+            val restored = parseTombstoneMap(prefs.getString(KEY_RESTORED, null))
+            val out = mutableMapOf<String, Long>()
+            incoming.forEach { (sig, deletedAt) ->
+                if (deletedAt > (restored[sig] ?: 0L)) out[sig] = deletedAt
+            }
+            return out
+        }
 
         fun expenseSignature(timestamp: Long, amount: Double, merchant: String): String =
             "${timestamp}_${amount}_${merchant}"
@@ -2743,18 +2851,19 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val ranged = ReportExporter.filterExpensesByRange(allExpenses, startMillis, endMillis)
                 val balances = accountBalances.first()
-                ReportExporter.exportPdfFinancialReport(context, uri, ranged, balances, rangeLabel)
+                val zh = Locale.getDefault().language == "zh"
+                ReportExporter.exportHtmlReport(context, uri, ranged, rangeLabel, zh, balances)
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
                         context,
-                        if (Locale.getDefault().language == "zh") "财务报告 PDF 导出成功" else "Financial PDF exported",
-                        Toast.LENGTH_SHORT
+                        if (zh) "月度账单已导出，用浏览器打开即可" else "Statement exported - open it in any browser",
+                        Toast.LENGTH_LONG
                     ).show()
                 }
             } catch (e: Exception) {
                 e.printStackTrace()
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "PDF export failed: ${e.message}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Export failed: ${e.message}", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -2811,7 +2920,8 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
 
                 // 4. 执行恢复
                 if (finalJson.isNotEmpty() && finalJson.trim().startsWith("{")) {
-                    restoreFromJsonString(finalJson, context, restoreVip = false) // 这一步里包含了去重逻辑
+                    RestorePoints.save(context, 0L)
+                    restoreFromJsonString(finalJson, context, restoreVip = false, resurrectDeleted = true) // 去重 + 手动选择的文件可找回已删除账单
 
                     withContext(Dispatchers.Main) {
                         refreshBudgets()

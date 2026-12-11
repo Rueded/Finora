@@ -471,7 +471,7 @@ class NotificationListener : NotificationListenerService() {
                     amount = myrAmount,
                     type = currentType,
                     merchant = cleanMerchant,
-                    category = finalCategory,
+                    category = if (currentType == "TRANSFER") "Transfer" else finalCategory,
                     timestamp = timestamp,
                     originalText = originalText,
                     note = currentNote,

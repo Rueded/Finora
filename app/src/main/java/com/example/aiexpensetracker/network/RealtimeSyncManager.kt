@@ -152,14 +152,16 @@ object RealtimeSyncManager {
                     prefs.getString(KEY_TOMBSTONES, null),
                     nowMs
                 )
-                val remoteTombstones = mutableMapOf<String, Long>()
+                val rawRemoteTombstones = mutableMapOf<String, Long>()
                 snapshot.child("tombstones").children.forEach { child ->
                     val sig = child.child("sig").getValue(String::class.java)
                     val deletedAt = child.child("deletedAt").getValue(Long::class.java) ?: 0L
                     if (!sig.isNullOrBlank() && deletedAt >= nowMs - HomeViewModel.TOMBSTONE_RETENTION_MS) {
-                        remoteTombstones[sig] = deletedAt
+                        rawRemoteTombstones[sig] = deletedAt
                     }
                 }
+                // A stale delete mark must not kill a bill the user already restored (undo race).
+                val remoteTombstones = HomeViewModel.dropSupersededTombstones(prefs, rawRemoteTombstones)
                 val mergedTombstones = HomeViewModel.mergeTombstoneMaps(localTombstones, remoteTombstones, nowMs)
                 prefs.edit().putString(KEY_TOMBSTONES, HomeViewModel.serializeTombstoneMap(mergedTombstones, nowMs)).apply()
 
@@ -184,6 +186,11 @@ object RealtimeSyncManager {
                 // 3. Delete any local expense in remote tombstones
                 val currentExpenses = expenseDao.getAllExpenses().first()
                 if (remoteTombstones.isNotEmpty()) {
+                    val willDelete = currentExpenses.any {
+                        HomeViewModel.expenseSignature(it.timestamp, it.amount, it.merchant) in remoteTombstones
+                    }
+                    // Keep a copy first, so a bill removed by sync can always be recovered.
+                    if (willDelete) com.example.aiexpensetracker.utils.RestorePoints.save(context, 60_000L)
                     currentExpenses.forEach { localExp ->
                         val sig = HomeViewModel.expenseSignature(localExp.timestamp, localExp.amount, localExp.merchant)
                         if (sig in remoteTombstones) {

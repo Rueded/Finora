@@ -87,6 +87,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -173,6 +174,7 @@ fun AddExpenseSheet(
     onScanCamera: (() -> Unit)? = null,
     onScanGallery: (() -> Unit)? = null,
     onInferCategory: (suspend (String, String) -> String)? = null,
+    onParseNote: ((String, (com.example.aiexpensetracker.network.NoteItemsResult?) -> Unit) -> Unit)? = null,
     onCheckDuplicate: (suspend (String, Double, Long, Int) -> Boolean)? = null,
     onDeleteExpense: ((ExpenseEntity) -> Unit)? = null,
     onDismiss: () -> Unit,
@@ -473,46 +475,66 @@ fun AddExpenseSheet(
         }
     }
 
-    fun parseNoteToItems() {
-        if (note.isBlank()) return
-        val regex = Regex("""(?:(\d+)[x*]\s*)?(.+?)[\s\-:=]+(\d+(?:\.\d{1,2})?)""")
-        val lines = note.split("\n", ",", "，")
-        var newNoteText = note
-        var foundCount = 0
+    var isParsingNote by remember { mutableStateOf(false) }
 
-        lines.forEach { line ->
-            val match = regex.find(line.trim())
-            if (match != null) {
-                val qty = match.groupValues[1].toIntOrNull() ?: 1
-                val name = match.groupValues[2].trim()
-                val price = match.groupValues[3]
-                breakdownItems.add(BreakdownItem(name, price, true, qty))
-                newNoteText = newNoteText.replace(match.value, "").replace(line.trim(), "")
-                foundCount++
-            }
-        }
-
-        if (foundCount > 0) {
-            showDetails = true
-            note = newNoteText.replace(Regex("[,，\n]+"), " ").trim()
-            val grandTotal = calculateTotalFromItems()
-            if (grandTotal > 0) {
-                var finalTotal = grandTotal * (1 + totalTaxRate)
-                if (isRoundingEnabled) finalTotal = roundTo5Sen(finalTotal)
-                amountStr = String.format(Locale.US, "%.2f", finalTotal)
-            }
-            Toast.makeText(context, context.getString(R.string.toast_parse_success, foundCount), Toast.LENGTH_SHORT).show()
-        } else {
+    fun applyParsedItems(res: com.example.aiexpensetracker.network.NoteItemsResult?) {
+        if (res == null || res.items.isEmpty()) {
             Toast.makeText(context, context.getString(R.string.toast_parse_fail), Toast.LENGTH_SHORT).show()
+            return
+        }
+        res.items.forEach {
+            breakdownItems.add(BreakdownItem(it.name, String.format(Locale.US, "%.2f", it.price), true, it.qty))
+        }
+        showDetails = true
+        note = res.leftoverNote
+        val grandTotal = calculateTotalFromItems()
+        if (grandTotal > 0) {
+            var finalTotal = grandTotal * (1 + totalTaxRate)
+            if (isRoundingEnabled) finalTotal = roundTo5Sen(finalTotal)
+            amountStr = String.format(Locale.US, "%.2f", finalTotal)
+        }
+        Toast.makeText(context, context.getString(R.string.toast_parse_success, res.items.size), Toast.LENGTH_SHORT).show()
+    }
+
+    // AI understands the note first (any language / wording); the offline parser is only the fallback.
+    fun parseNoteToItems() {
+        if (note.isBlank() || isParsingNote) return
+        val snapshot = note
+        if (onParseNote == null) {
+            applyParsedItems(com.example.aiexpensetracker.utils.NoteItemParser.parse(snapshot))
+            return
+        }
+        isParsingNote = true
+        onParseNote(snapshot) { ai ->
+            isParsingNote = false
+            applyParsedItems(ai ?: com.example.aiexpensetracker.utils.NoteItemParser.parse(snapshot))
         }
     }
 
+    // Always edit the LATEST item from the list. The old code copied the `item` captured by the lambda of the
+    // last composition; when taps arrive faster than the (large) sheet recomposes, that copy is stale and
+    // silently overwrites the previous tap - so ten taps could end up as one.
+    fun editItem(index: Int, change: (BreakdownItem) -> BreakdownItem) {
+        if (index !in breakdownItems.indices) return
+        breakdownItems[index] = change(breakdownItems[index])
+    }
+
     fun updateItemQty(index: Int, newQty: Int) {
-        if (newQty < 1) return
+        if (index !in breakdownItems.indices || newQty < 1) return
         val item = breakdownItems[index]
         val currentTotal = item.price.toDoubleOrNull() ?: 0.0
-        val unitPrice = if (item.qty > 0) currentTotal / item.qty else 0.0
+        if (currentTotal <= 0.0) {
+            // No price yet: just change the count, don't overwrite what the user is typing.
+            breakdownItems[index] = item.copy(qty = newQty)
+            return
+        }
+        val unitPrice = currentTotal / item.qty.coerceAtLeast(1)
         breakdownItems[index] = item.copy(qty = newQty, price = String.format(Locale.US, "%.2f", unitPrice * newQty))
+    }
+
+    fun stepItemQty(index: Int, delta: Int) {
+        if (index !in breakdownItems.indices) return
+        updateItemQty(index, breakdownItems[index].qty + delta)
     }
 
     val defaultExpenseCategories = listOf(
@@ -1352,8 +1374,15 @@ fun AddExpenseSheet(
                             modifier = Modifier.weight(1f)
                         )
                         Spacer(Modifier.width(6.dp))
-                        IconButton(onClick = { parseNoteToItems() }) {
-                            Icon(Icons.Outlined.AutoAwesome, contentDescription = "Parse items", tint = MaterialTheme.colorScheme.primary)
+                        IconButton(onClick = { parseNoteToItems() }, enabled = !isParsingNote) {
+                            if (isParsingNote) {
+                                androidx.compose.material3.CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(Icons.Outlined.AutoAwesome, contentDescription = "Parse items", tint = MaterialTheme.colorScheme.primary)
+                            }
                         }
                     }
                 }
@@ -1395,7 +1424,7 @@ fun AddExpenseSheet(
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                                 Checkbox(
                                     checked = item.isChecked,
-                                    onCheckedChange = { breakdownItems[index] = item.copy(isChecked = it) },
+                                    onCheckedChange = { checked -> editItem(index) { it.copy(isChecked = checked) } },
                                     modifier = Modifier.size(24.dp)
                                 )
                                 Spacer(Modifier.width(10.dp))
@@ -1405,15 +1434,28 @@ fun AddExpenseSheet(
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(MaterialTheme.colorScheme.surface)
                                         .border(1.dp, semantics.hairline, RoundedCornerShape(8.dp))
-                                        .height(30.dp)
-                                        .padding(horizontal = 4.dp)
+                                        .height(40.dp)
+                                        .padding(horizontal = 2.dp)
                                 ) {
-                                    IconButton(onClick = { updateItemQty(index, item.qty - 1) }, modifier = Modifier.size(22.dp)) {
-                                        Icon(Icons.Outlined.Remove, null, Modifier.size(14.dp))
+                                    // 36dp tap targets (the old 22dp IconButtons were too small to hit reliably)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { stepItemQty(index, -1) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Outlined.Remove, contentDescription = "-", modifier = Modifier.size(18.dp))
                                     }
+                                    // Local text state: the field may be emptied while typing a new number.
+                                    var qtyText by remember(item.qty) { mutableStateOf(item.qty.toString()) }
                                     BasicTextField(
-                                        value = item.qty.toString(),
-                                        onValueChange = { str -> str.toIntOrNull()?.let { updateItemQty(index, it) } },
+                                        value = qtyText,
+                                        onValueChange = { str ->
+                                            val digits = str.filter { it.isDigit() }.take(3)
+                                            qtyText = digits
+                                            digits.toIntOrNull()?.takeIf { it >= 1 }?.let { updateItemQty(index, it) }
+                                        },
                                         textStyle = TextStyle(
                                             color = MaterialTheme.colorScheme.onSurface,
                                             textAlign = TextAlign.Center,
@@ -1422,10 +1464,18 @@ fun AddExpenseSheet(
                                         ),
                                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                        modifier = Modifier.width(26.dp)
+                                        modifier = Modifier
+                                            .width(36.dp)
+                                            .onFocusChanged { if (!it.isFocused) qtyText = item.qty.toString() }
                                     )
-                                    IconButton(onClick = { updateItemQty(index, item.qty + 1) }, modifier = Modifier.size(22.dp)) {
-                                        Icon(Icons.Outlined.Add, null, Modifier.size(14.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { stepItemQty(index, +1) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Outlined.Add, contentDescription = "+", modifier = Modifier.size(18.dp))
                                     }
                                 }
                                 Spacer(Modifier.weight(1f))
@@ -1442,7 +1492,7 @@ fun AddExpenseSheet(
                                         Spacer(Modifier.width(4.dp))
                                         BasicTextField(
                                             value = item.price,
-                                            onValueChange = { breakdownItems[index] = item.copy(price = it) },
+                                            onValueChange = { text -> editItem(index) { it.copy(price = text) } },
                                             textStyle = FinoraNumericStyles.row.copy(
                                                 color = MaterialTheme.colorScheme.onSurface,
                                                 textAlign = TextAlign.End
@@ -1465,14 +1515,14 @@ fun AddExpenseSheet(
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                                 OutlinedTextField(
                                     value = item.name,
-                                    onValueChange = { breakdownItems[index] = item.copy(name = it) },
+                                    onValueChange = { text -> editItem(index) { it.copy(name = text) } },
                                     placeholder = { Text(stringResource(R.string.hint_item_name)) },
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.weight(1f),
                                     textStyle = MaterialTheme.typography.bodyMedium,
                                     maxLines = 2
                                 )
-                                IconButton(onClick = { breakdownItems.removeAt(index) }) {
+                                IconButton(onClick = { if (index in breakdownItems.indices) breakdownItems.removeAt(index) }) {
                                     Icon(Icons.Outlined.Close, null, tint = semantics.expense)
                                 }
                             }

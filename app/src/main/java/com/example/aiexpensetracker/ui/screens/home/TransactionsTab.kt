@@ -168,6 +168,8 @@ fun TransactionsTab(
     var selectedDay by remember { mutableStateOf<Int?>(null) }
     var typeFilter by remember { mutableStateOf<String?>(null) }
     var claimOnlyFilter by remember { mutableStateOf(false) }
+    var expenseToDelete by remember { mutableStateOf<ExpenseEntity?>(null) }
+    val activeSearchQuery by viewModel.searchQuery.collectAsState()
     var selectedIds by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var showBatchCategoryDialog by remember { mutableStateOf(false) }
     var claimToSettle by remember { mutableStateOf<ExpenseEntity?>(null) }
@@ -521,7 +523,8 @@ fun TransactionsTab(
                 "TRANSFER" to stringResource(R.string.type_trans)
             )
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val hasActiveFilter = typeFilter != null || categoryFilter != null || claimOnlyFilter || accountFilter != null
+                val hasActiveFilter = typeFilter != null || categoryFilter != null || claimOnlyFilter || accountFilter != null ||
+                    activeSearchQuery.isNotBlank() || selectedDay != null
                 if (hasActiveFilter) {
                     item(key = "reset_filters_chip") {
                         Surface(
@@ -533,8 +536,10 @@ fun TransactionsTab(
                                 .clickable {
                                     typeFilter = null
                                     claimOnlyFilter = false
+                                    selectedDay = null
                                     viewModel.setCategoryFilter(null)
                                     viewModel.setAccountFilter(null)
+                                    viewModel.onSearchQueryChanged("")
                                 }
                         ) {
                             Row(
@@ -894,14 +899,15 @@ fun TransactionsTab(
                 items(dayExpenses, key = { it.id }) { expense ->
                     val isRowSelected = expense.id in selectedIds
                     val inSelectionMode = selectedIds.isNotEmpty()
+                    // A swipe only ASKS to delete (needs a long, deliberate swipe + a confirmation);
+                    // the row always snaps back, so an accidental swipe can never remove a bill.
                     val dismissState = rememberSwipeToDismissBoxState(
+                        positionalThreshold = { totalDistance -> totalDistance * 0.65f },
                         confirmValueChange = { value ->
                             if (!inSelectionMode && value == SwipeToDismissBoxValue.EndToStart) {
-                                onDeleteWithUndo(expense)
-                                true
-                            } else {
-                                false
+                                expenseToDelete = expense
                             }
+                            false
                         }
                     )
                     SwipeToDismissBox(
@@ -964,6 +970,25 @@ fun TransactionsTab(
                 }
             }
         }
+    }
+
+    expenseToDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { expenseToDelete = null },
+            title = { Text(if (isZh) "删除这笔账单？" else "Delete this bill?") },
+            text = { Text("${target.merchant} · RM ${formatCurrency(target.amount)}") },
+            confirmButton = {
+                Button(onClick = {
+                    expenseToDelete = null
+                    onDeleteWithUndo(target)
+                }) { Text(if (isZh) "删除" else "Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { expenseToDelete = null }) {
+                    Text(stringResource(R.string.btn_cancel))
+                }
+            }
+        )
     }
 
     claimToSettle?.let { target ->

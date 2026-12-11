@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -567,8 +568,8 @@ fun ManageTab(
                     HorizontalDivider(color = semantics.hairline)
                     SettingsNavRow(
                         icon = Icons.Outlined.Description,
-                        title = if (isZh) "导出财务报表 (PDF)" else "Export Financial Statement (PDF)",
-                        subtitle = if (isZh) "生成月度财报样式 PDF，支持选择月份范围" else "Formatted statement with KPI summary & ledger",
+                        title = if (isZh) "导出月度账单（网页，可分享）" else "Export Monthly Statement (HTML)",
+                        subtitle = if (isZh) "按月份查看，饼图 + 点击查看每笔明细，浏览器直接打开" else "Per-month pie chart; tap any category or bill for details",
                         onClick = onExportPdf
                     )
                     HorizontalDivider(color = semantics.hairline)
@@ -583,6 +584,68 @@ fun ManageTab(
                         title = if (isZh) "从本地文件恢复数据" else "Restore from Local File",
                         onClick = onRestoreLocal
                     )
+                    HorizontalDivider(color = semantics.hairline)
+                    var showRestorePoints by remember { mutableStateOf(false) }
+                    var restorePointToApply by remember { mutableStateOf<com.example.aiexpensetracker.utils.RestorePoints.Point?>(null) }
+                    SettingsNavRow(
+                        icon = Icons.Outlined.Save,
+                        title = if (isZh) "找回误删账单（恢复点）" else "Recover Deleted Bills (Restore Points)",
+                        subtitle = if (isZh) "每次删除前自动保存本机副本，可找回几分钟前的账单" else "A copy is saved on this phone before every delete",
+                        onClick = { showRestorePoints = true }
+                    )
+                    if (showRestorePoints) {
+                        val points = remember { viewModel.listRestorePoints(context) }
+                        val fmt = remember { SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault()) }
+                        AlertDialog(
+                            onDismissRequest = { showRestorePoints = false },
+                            title = { Text(if (isZh) "选择恢复点" else "Choose a restore point") },
+                            text = {
+                                if (points.isEmpty()) {
+                                    Text(if (isZh) "还没有恢复点。删除账单或同步后会自动生成。" else "No restore points yet. They are created automatically.")
+                                } else {
+                                    androidx.compose.foundation.layout.Column(
+                                        modifier = Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())
+                                    ) {
+                                        points.forEach { pt ->
+                                            TextButton(
+                                                onClick = { restorePointToApply = pt; showRestorePoints = false },
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text(
+                                                    fmt.format(java.util.Date(pt.createdAt)) +
+                                                        if (isZh) "  ·  ${pt.billCount} 笔账单" else "  ·  ${pt.billCount} bills"
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(onClick = { showRestorePoints = false }) { Text(stringResource(R.string.btn_cancel)) }
+                            }
+                        )
+                    }
+                    restorePointToApply?.let { pt ->
+                        AlertDialog(
+                            onDismissRequest = { restorePointToApply = null },
+                            title = { Text(if (isZh) "找回缺少的账单？" else "Recover missing bills?") },
+                            text = {
+                                Text(
+                                    if (isZh) "只会把当时存在、现在不见了的账单加回来，不会删除或修改现有账单。"
+                                    else "Only bills that existed then and are missing now are added back. Nothing existing is changed or removed."
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    restorePointToApply = null
+                                    viewModel.restoreFromRestorePoint(context, pt)
+                                }) { Text(if (isZh) "找回" else "Recover") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { restorePointToApply = null }) { Text(stringResource(R.string.btn_cancel)) }
+                            }
+                        )
+                    }
                     HorizontalDivider(color = semantics.hairline)
                     val (orphanedCount, orphanedBytes) = orphanedCacheStats
                     val orphanedMb = String.format(Locale.US, "%.2f", orphanedBytes / (1024.0 * 1024.0))

@@ -25,8 +25,12 @@ interface ExpenseDao {
     suspend fun getById(id: Int): ExpenseEntity?
 
     // 🟢 修复：强制更新 Type 为 TRANSFER，并且保留原备注，只追加说明
-    @Query("UPDATE expenses SET type = 'TRANSFER', targetAccountName = :targetAccount WHERE id = :id")
+    @Query("UPDATE expenses SET type = 'TRANSFER', category = 'Transfer', targetAccountName = :targetAccount WHERE id = :id")
     suspend fun convertToTransfer(id: Int, targetAccount: String)
+
+    /** One-time cleanup: transfers must never carry a spending tag such as Food / Shopping. */
+    @Query("UPDATE expenses SET category = 'Transfer' WHERE type = 'TRANSFER' AND category != 'Transfer'")
+    suspend fun normalizeTransferCategories(): Int
 
     @Query("""
         SELECT * FROM expenses 
